@@ -3,22 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>GBM Stock Trading Simulator</title>
+    <title>Stock Trading Simulator — Stocks, ETFs &amp; Options</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <div class="app">
       <header class="header">
         <div>
-          <p class="eyebrow">Geometric Brownian Motion</p>
+          <p class="eyebrow">Jump-diffusion · GARCH volatility · Market regimes</p>
           <h1>Stock Trading Simulator</h1>
           <p class="subtitle">
-            Simulated prices follow GBM. Tune the model, then practice buying and selling.
+            Trade stocks, basket ETFs and options on a multi-asset market with fat tails, jumps,
+            volatility clustering and bull/bear regimes. Tune the model, then practice.
           </p>
         </div>
-        <div class="header-badge">
-          <span class="dot" id="statusDot"></span>
-          <span id="statusText">Running</span>
+        <div class="header-badges">
+          <span class="regime-badge normal" id="regimeBadge">Normal regime</span>
+          <span class="header-badge">
+            <span class="dot running" id="statusDot"></span>
+            <span id="statusText">Running</span>
+          </span>
         </div>
       </header>
 
@@ -26,9 +30,13 @@
         <section class="panel chart-panel">
           <div class="panel-header">
             <div>
-              <h2 id="symbolLabel">SIM</h2>
+              <div class="symbol-row">
+                <h2 id="symbolLabel">NOVA</h2>
+                <span class="badge stock" id="assetTypeBadge">Stock</span>
+              </div>
+              <p class="asset-name" id="assetName">NovaTech Inc. · Technology</p>
               <div class="price-row">
-                <span class="price" id="currentPrice">$100.00</span>
+                <span class="price" id="currentPrice">$180.00</span>
                 <span class="change" id="priceChange">+0.00 (0.00%)</span>
               </div>
             </div>
@@ -41,6 +49,14 @@
                 <span class="meta-label">Sim time</span>
                 <span class="meta-value" id="simTime">0.0d</span>
               </div>
+              <div class="meta-item">
+                <span class="meta-label">Volatility σₜ</span>
+                <span class="meta-value" id="currentVolValue">28.0%</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Bid / Ask</span>
+                <span class="meta-value" id="bidAskValue">—</span>
+              </div>
             </div>
           </div>
 
@@ -51,7 +67,8 @@
 
           <div class="chart-legend">
             <span class="legend-item"><span class="swatch price-swatch"></span>Price</span>
-            <span class="legend-item"><span class="swatch avg-swatch"></span>Your avg. buy price</span>
+            <span class="legend-item"><span class="swatch avg-swatch"></span>Your avg. cost (selected asset)</span>
+            <span class="legend-item"><span class="swatch volume-swatch"></span>Volume / tick</span>
             <span class="legend-note" id="chartNote">Showing last 200 ticks</span>
           </div>
         </section>
@@ -61,36 +78,118 @@
             <h2>Model parameters</h2>
             <button class="btn btn-ghost small" id="resetDefaultsBtn" type="button">Reset defaults</button>
           </div>
+
+          <div class="preset-row" role="group" aria-label="Model presets">
+            <button class="preset-btn" data-preset="textbook" type="button">Textbook GBM</button>
+            <button class="preset-btn active" data-preset="realistic" type="button">Realistic</button>
+            <button class="preset-btn" data-preset="stressed" type="button">Stressed</button>
+          </div>
           <p class="panel-hint">
-            GBM: dS = μS dt + σS dW. Changes apply to future ticks (the current path continues).
+            <strong>Textbook GBM</strong> is the classic plain model. <strong>Realistic</strong> turns on
+            jumps, fat tails, GARCH volatility and regimes. Changes apply to future ticks.
+          </p>
+
+          <h3 class="control-section">Selected asset</h3>
+          <p class="panel-hint derived-note" id="derivedParamsNote" hidden>
+            This ETF's price, drift and volatility are derived from its basket of stocks — pick a
+            single stock to edit its own parameters.
           </p>
 
           <div class="control">
             <div class="control-label">
-              <label for="startPrice">Starting price</label>
-              <span class="control-value" id="startPriceValue">$100</span>
+              <label for="startPrice">Starting price (on reset)</label>
+              <span class="control-value" id="startPriceValue">$180</span>
             </div>
-            <input type="range" id="startPrice" min="10" max="1000" step="5" value="100" />
+            <input type="range" id="startPrice" min="10" max="1000" step="5" value="180" />
             <div class="control-range"><span>$10</span><span>$1000</span></div>
           </div>
 
           <div class="control">
             <div class="control-label">
               <label for="drift">Drift (μ, annual)</label>
-              <span class="control-value" id="driftValue">8%</span>
+              <span class="control-value" id="driftValue">12%</span>
             </div>
-            <input type="range" id="drift" min="-50" max="80" step="1" value="8" />
+            <input type="range" id="drift" min="-50" max="80" step="1" value="12" />
             <div class="control-range"><span>-50%</span><span>80%</span></div>
           </div>
 
           <div class="control">
             <div class="control-label">
-              <label for="volatility">Volatility (σ, annual)</label>
-              <span class="control-value" id="volatilityValue">25%</span>
+              <label for="volatility">Base volatility (σ, annual)</label>
+              <span class="control-value" id="volatilityValue">28%</span>
             </div>
-            <input type="range" id="volatility" min="1" max="150" step="1" value="25" />
+            <input type="range" id="volatility" min="1" max="150" step="1" value="28" />
             <div class="control-range"><span>1%</span><span>150%</span></div>
           </div>
+
+          <h3 class="control-section">Market realism</h3>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="correlation">Cross-asset correlation (ρ)</label>
+              <span class="control-value" id="correlationValue">45%</span>
+            </div>
+            <input type="range" id="correlation" min="0" max="85" step="5" value="45" />
+            <div class="control-range"><span>independent</span><span>moves together</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="tailDf">Fat tails (shock distribution)</label>
+              <span class="control-value" id="tailDfValue">t₅</span>
+            </div>
+            <select id="tailDf" class="select-input">
+              <option value="inf">Normal (GBM)</option>
+              <option value="12">Student-t₁₂</option>
+              <option value="8">Student-t₈</option>
+              <option value="5" selected>Student-t₅</option>
+              <option value="3">Student-t₃ (very fat)</option>
+            </select>
+            <div class="control-range"><span>thin tails</span><span>fat tails / crashes</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="jumpIntensity">Jump intensity (λ, per year)</label>
+              <span class="control-value" id="jumpIntensityValue">0.30/yr</span>
+            </div>
+            <input type="range" id="jumpIntensity" min="0" max="200" step="5" value="30" />
+            <div class="control-range"><span>none</span><span>2.0/yr</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="volClustering">Volatility clustering (GARCH)</label>
+              <span class="control-value" id="volClusteringValue">90%</span>
+            </div>
+            <input type="range" id="volClustering" min="0" max="98" step="2" value="90" />
+            <div class="control-range"><span>constant σ (GBM)</span><span>sticky σₜ</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="riskFree">Risk-free rate (options)</label>
+              <span class="control-value" id="riskFreeValue">3.0%</span>
+            </div>
+            <input type="range" id="riskFree" min="0" max="10" step="0.5" value="3" />
+            <div class="control-range"><span>0%</span><span>10%</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="commission">Commission (per spot trade)</label>
+              <span class="control-value" id="commissionValue">$1.00</span>
+            </div>
+            <input type="range" id="commission" min="0" max="10" step="0.5" value="1" />
+            <div class="control-range"><span>$0</span><span>$10</span></div>
+          </div>
+
+          <label class="toggle-row" for="regimeEnabled">
+            <input type="checkbox" id="regimeEnabled" checked />
+            <span><strong>Regime switching</strong> — bull / normal / bear states shift drift, volatility, jumps &amp; correlation</span>
+          </label>
+
+          <h3 class="control-section">Simulation</h3>
 
           <div class="control">
             <div class="control-label">
@@ -115,7 +214,35 @@
             <button class="btn" id="stepBtn" type="button">Step +1</button>
             <button class="btn btn-danger" id="resetSimBtn" type="button">Reset simulation</button>
           </div>
-          <p class="small-note">“Reset simulation” starts a new price path from the starting price.</p>
+          <p class="small-note">“Reset simulation” starts a new price path (new random seed: <span id="seedLabel">—</span>) from each asset's starting price. Your portfolio is kept.</p>
+        </section>
+
+        <section class="panel universe-panel">
+          <div class="panel-header compact">
+            <h2>Universe — stocks &amp; ETFs</h2>
+            <span class="panel-hint inline" id="universeCount">9 assets</span>
+          </div>
+          <p class="panel-hint">
+            Click a row to chart and trade it. MKTX and TECX are basket ETFs whose prices are built
+            from their constituent stocks; BNDX is a mean-reverting bond ETF.
+          </p>
+          <div class="history-wrap">
+            <table class="history-table universe-table">
+              <thead>
+                <tr>
+                  <th>Asset</th>
+                  <th>Type</th>
+                  <th class="num">Price</th>
+                  <th class="num">Δ tick</th>
+                  <th class="num">σₜ</th>
+                  <th class="num">Div yld</th>
+                  <th>Trend</th>
+                  <th class="num">You own</th>
+                </tr>
+              </thead>
+              <tbody id="universeBody"></tbody>
+            </table>
+          </div>
         </section>
 
         <section class="panel portfolio-panel">
@@ -130,28 +257,29 @@
               <span class="stat-value" id="cashValue">$10,000.00</span>
             </div>
             <div class="stat">
-              <span class="stat-label">Shares</span>
-              <span class="stat-value" id="sharesValue">0</span>
+              <span class="stat-label">Stocks &amp; ETFs</span>
+              <span class="stat-value" id="holdingsValue">$0.00</span>
             </div>
             <div class="stat">
-              <span class="stat-label">Holdings value</span>
-              <span class="stat-value" id="holdingsValue">$0.00</span>
+              <span class="stat-label">Options value</span>
+              <span class="stat-value" id="optionsValue">$0.00</span>
             </div>
             <div class="stat">
               <span class="stat-label">Net worth</span>
               <span class="stat-value" id="netWorthValue">$10,000.00</span>
             </div>
             <div class="stat">
-              <span class="stat-label">P&amp;L</span>
+              <span class="stat-label">Total P&amp;L</span>
               <span class="stat-value" id="plValue">$0.00 (0.00%)</span>
             </div>
             <div class="stat">
-              <span class="stat-label">Avg. buy price</span>
-              <span class="stat-value" id="avgPriceValue">—</span>
+              <span class="stat-label">Realised P&amp;L</span>
+              <span class="stat-value" id="realizedPlValue">$0.00</span>
             </div>
           </div>
 
           <div class="trade-box">
+            <h3 class="control-section">Trade <span id="tradeSymbolLabel">NOVA</span></h3>
             <div class="trade-row">
               <label for="tradeAmount" class="trade-label">Amount</label>
               <div class="trade-input-wrap">
@@ -174,27 +302,119 @@
             <p class="trade-estimate" id="tradeEstimate">Estimated cost: $0.00</p>
             <p class="trade-message" id="tradeMessage" aria-live="polite"></p>
           </div>
+
+          <h3 class="control-section holdings-heading">Your stock &amp; ETF holdings</h3>
+          <div class="history-wrap">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th class="num">Shares</th>
+                  <th class="num">Avg cost</th>
+                  <th class="num">Price</th>
+                  <th class="num">Value</th>
+                  <th class="num">P&amp;L</th>
+                </tr>
+              </thead>
+              <tbody id="spotHoldingsBody">
+                <tr class="empty-row"><td colspan="6">No stocks or ETFs yet. Buy something above.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel options-panel">
+          <div class="panel-header compact">
+            <h2>Options — long calls &amp; puts</h2>
+            <span class="panel-hint inline">European · cash-settled · 1 contract = 100 shares</span>
+          </div>
+
+          <div class="options-controls">
+            <label class="opt-control" for="optUnderlying">
+              <span>Underlying</span>
+              <select id="optUnderlying" class="select-input"></select>
+            </label>
+            <label class="opt-control" for="optExpiry">
+              <span>Expiry (sim day)</span>
+              <select id="optExpiry" class="select-input"></select>
+            </label>
+            <label class="opt-control" for="optQty">
+              <span>Contracts</span>
+              <input type="number" id="optQty" min="1" step="1" value="1" class="number-input" />
+            </label>
+          </div>
+          <p class="opt-detail" id="optDetail">Select a contract in the chain to see its quote and Greeks.</p>
+
+          <div class="history-wrap">
+            <table class="history-table chain-table">
+              <thead>
+                <tr>
+                  <th class="num">Strike</th>
+                  <th class="num">Call premium</th>
+                  <th class="num">Call Δ</th>
+                  <th>Trade</th>
+                  <th class="num">Put premium</th>
+                  <th class="num">Put Δ</th>
+                  <th>Trade</th>
+                </tr>
+              </thead>
+              <tbody id="optChainBody"></tbody>
+            </table>
+          </div>
+          <p class="small-note">
+            Premiums use Black–Scholes with the underlying's current (GARCH) volatility plus a simple
+            downside skew. Click a row to inspect its Greeks; buy with the row buttons, or sell-to-close
+            a contract you hold from the detail line / holdings table. Long options can only lose the premium paid.
+          </p>
+          <p class="trade-estimate" id="optEstimate"></p>
+          <div class="trade-actions opt-actions">
+            <button class="btn btn-buy" id="optBuyBtn" type="button">Buy selected</button>
+            <button class="btn btn-sell" id="optSellBtn" type="button">Sell / close selected</button>
+          </div>
+          <p class="trade-message" id="optMessage" aria-live="polite"></p>
+
+          <h3 class="control-section holdings-heading">Your option holdings</h3>
+          <div class="history-wrap">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Contract</th>
+                  <th class="num">Expiry</th>
+                  <th class="num">Contracts</th>
+                  <th class="num">Avg premium</th>
+                  <th class="num">Mark</th>
+                  <th class="num">Value</th>
+                  <th class="num">P&amp;L</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="optHoldingsBody">
+                <tr class="empty-row"><td colspan="8">No options yet. Buy a call or put in the chain above.</td></tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section class="panel history-panel">
           <div class="panel-header compact">
-            <h2>Trade history</h2>
-            <span class="panel-hint inline" id="historyCount">0 trades</span>
+            <h2>Trade &amp; event history</h2>
+            <span class="panel-hint inline" id="historyCount">0 events</span>
           </div>
           <div class="history-wrap">
             <table class="history-table">
               <thead>
                 <tr>
-                  <th>Tick</th>
-                  <th>Side</th>
-                  <th>Shares</th>
-                  <th>Price</th>
-                  <th>Total</th>
+                  <th>Sim day</th>
+                  <th>Event</th>
+                  <th>Asset / contract</th>
+                  <th class="num">Qty</th>
+                  <th class="num">Price</th>
+                  <th class="num">Total</th>
                 </tr>
               </thead>
               <tbody id="historyBody">
                 <tr class="empty-row">
-                  <td colspan="5">No trades yet. Buy or sell to see your history.</td>
+                  <td colspan="6">No trades yet. Buy, sell, or collect a dividend to see your history.</td>
                 </tr>
               </tbody>
             </table>
@@ -204,13 +424,17 @@
 
       <footer class="footer">
         <p>
-          <strong>Model note:</strong> Prices are generated with Geometric Brownian Motion using
-          <code>S(t+Δt)=S(t)·exp((μ−σ²/2)Δt + σ√Δt·Z)</code>, where <code>Z ~ N(0,1)</code>.
-          This is a teaching simulator, not financial advice or a real market.
+          <strong>Model note:</strong> Stocks follow a jump-diffusion with GARCH(1,1) stochastic volatility,
+          Student-t shocks, a shared market factor (correlation ρ) and Markov bull/bear regimes:
+          <code>dlnS = (μ − σₜ²/2 − λk)dt + σₜ(dW + jumps)</code>, <code>σ²ₜ₊₁ = ω + α·r² + β·σ²ₜ</code>.
+          MKTX/TECX are basket ETFs (scaled weighted sums of constituents, dividends pass through);
+          BNDX mean-reverts to par. Options are priced with Black–Scholes
+          <code>(r, dividend yield q, smile-adjusted σ)</code> and cash-settle at intrinsic value on expiry.
+          Dividends pay quarterly. This is a teaching simulator, not financial advice or a real market.
         </p>
       </footer>
     </div>
 
-    <script src="/app.js"></script>
+    <script type="module" src="/app.js"></script>
   </body>
 </html>
