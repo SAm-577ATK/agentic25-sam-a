@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GBM Stock Trading Simulator</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div>
+          <p class="eyebrow">Geometric Brownian Motion</p>
+          <h1>Stock Trading Simulator</h1>
+          <p class="subtitle">
+            Simulated prices follow GBM. Tune the model, then practice buying and selling.
+          </p>
+        </div>
+        <div class="header-badge">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">Running</span>
+        </div>
+      </header>
+
+      <main class="grid">
+        <section class="panel chart-panel">
+          <div class="panel-header">
+            <div>
+              <h2 id="symbolLabel">SIM</h2>
+              <div class="price-row">
+                <span class="price" id="currentPrice">$100.00</span>
+                <span class="change" id="priceChange">+0.00 (0.00%)</span>
+              </div>
+            </div>
+            <div class="chart-meta">
+              <div class="meta-item">
+                <span class="meta-label">Tick</span>
+                <span class="meta-value" id="tickCount">0</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Sim time</span>
+                <span class="meta-value" id="simTime">0.0d</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="chart-wrap">
+            <canvas id="priceChart" width="1000" height="420" aria-label="Price chart" role="img"></canvas>
+            <div class="chart-empty" id="chartEmpty">Simulation starting…</div>
+          </div>
+
+          <div class="chart-legend">
+            <span class="legend-item"><span class="swatch price-swatch"></span>Price</span>
+            <span class="legend-item"><span class="swatch avg-swatch"></span>Your avg. buy price</span>
+            <span class="legend-note" id="chartNote">Showing last 200 ticks</span>
+          </div>
+        </section>
+
+        <section class="panel controls-panel">
+          <div class="panel-header compact">
+            <h2>Model parameters</h2>
+            <button class="btn btn-ghost small" id="resetDefaultsBtn" type="button">Reset defaults</button>
+          </div>
+          <p class="panel-hint">
+            GBM: dS = μS dt + σS dW. Changes apply to future ticks (the current path continues).
+          </p>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="startPrice">Starting price</label>
+              <span class="control-value" id="startPriceValue">$100</span>
+            </div>
+            <input type="range" id="startPrice" min="10" max="1000" step="5" value="100" />
+            <div class="control-range"><span>$10</span><span>$1000</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="drift">Drift (μ, annual)</label>
+              <span class="control-value" id="driftValue">8%</span>
+            </div>
+            <input type="range" id="drift" min="-50" max="80" step="1" value="8" />
+            <div class="control-range"><span>-50%</span><span>80%</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="volatility">Volatility (σ, annual)</label>
+              <span class="control-value" id="volatilityValue">25%</span>
+            </div>
+            <input type="range" id="volatility" min="1" max="150" step="1" value="25" />
+            <div class="control-range"><span>1%</span><span>150%</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="dtDays">Time step (Δt)</label>
+              <span class="control-value" id="dtDaysValue">1.0 day/tick</span>
+            </div>
+            <input type="range" id="dtDays" min="0.1" max="10" step="0.1" value="1" />
+            <div class="control-range"><span>0.1 day</span><span>10 days</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="speed">Tick speed</label>
+              <span class="control-value" id="speedValue">4 / sec</span>
+            </div>
+            <input type="range" id="speed" min="1" max="20" step="1" value="4" />
+            <div class="control-range"><span>1/sec</span><span>20/sec</span></div>
+          </div>
+
+          <div class="control-actions">
+            <button class="btn btn-primary" id="toggleSimBtn" type="button">Pause</button>
+            <button class="btn" id="stepBtn" type="button">Step +1</button>
+            <button class="btn btn-danger" id="resetSimBtn" type="button">Reset simulation</button>
+          </div>
+          <p class="small-note">“Reset simulation” starts a new price path from the starting price.</p>
+        </section>
+
+        <section class="panel portfolio-panel">
+          <div class="panel-header compact">
+            <h2>Portfolio</h2>
+            <button class="btn btn-ghost small" id="resetPortfolioBtn" type="button">Reset portfolio</button>
+          </div>
+
+          <div class="stats">
+            <div class="stat">
+              <span class="stat-label">Cash</span>
+              <span class="stat-value" id="cashValue">$10,000.00</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Shares</span>
+              <span class="stat-value" id="sharesValue">0</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Holdings value</span>
+              <span class="stat-value" id="holdingsValue">$0.00</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Net worth</span>
+              <span class="stat-value" id="netWorthValue">$10,000.00</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">P&amp;L</span>
+              <span class="stat-value" id="plValue">$0.00 (0.00%)</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Avg. buy price</span>
+              <span class="stat-value" id="avgPriceValue">—</span>
+            </div>
+          </div>
+
+          <div class="trade-box">
+            <div class="trade-row">
+              <label for="tradeAmount" class="trade-label">Amount</label>
+              <div class="trade-input-wrap">
+                <input type="number" id="tradeAmount" min="1" step="1" value="10" />
+                <span class="trade-unit">shares</span>
+              </div>
+            </div>
+            <div class="trade-quick">
+              <button class="chip" data-amount="1" type="button">1</button>
+              <button class="chip" data-amount="5" type="button">5</button>
+              <button class="chip" data-amount="10" type="button">10</button>
+              <button class="chip" data-amount="25" type="button">25</button>
+              <button class="chip" id="maxBuyBtn" type="button">Max buy</button>
+              <button class="chip" id="sellAllBtn" type="button">Sell all</button>
+            </div>
+            <div class="trade-actions">
+              <button class="btn btn-buy" id="buyBtn" type="button">Buy</button>
+              <button class="btn btn-sell" id="sellBtn" type="button">Sell</button>
+            </div>
+            <p class="trade-estimate" id="tradeEstimate">Estimated cost: $0.00</p>
+            <p class="trade-message" id="tradeMessage" aria-live="polite"></p>
+          </div>
+        </section>
+
+        <section class="panel history-panel">
+          <div class="panel-header compact">
+            <h2>Trade history</h2>
+            <span class="panel-hint inline" id="historyCount">0 trades</span>
+          </div>
+          <div class="history-wrap">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Tick</th>
+                  <th>Side</th>
+                  <th>Shares</th>
+                  <th>Price</th>
+                  <th>Total</th>
+                </tr>
+              </thead>
+              <tbody id="historyBody">
+                <tr class="empty-row">
+                  <td colspan="5">No trades yet. Buy or sell to see your history.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <p>
+          <strong>Model note:</strong> Prices are generated with Geometric Brownian Motion using
+          <code>S(t+Δt)=S(t)·exp((μ−σ²/2)Δt + σ√Δt·Z)</code>, where <code>Z ~ N(0,1)</code>.
+          This is a teaching simulator, not financial advice or a real market.
+        </p>
+      </footer>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
