@@ -227,6 +227,9 @@ body {
   flex: 2 1 260px;
   max-width: 440px;
 }
+.control-links {
+  flex: 0 1 170px;
+}
 .control-label {
   display: flex;
   align-items: baseline;

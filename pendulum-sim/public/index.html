@@ -34,11 +34,11 @@
         <section class="stage-wrap" id="stageWrap">
           <canvas id="stage" aria-label="Pendulum: drag the bob to move it" role="img"></canvas>
           <div class="readout-chips">
-            <span class="chip">θ <strong id="thetaValue">0.0°</strong></span>
-            <span class="chip">ω <strong id="omegaValue">0.00 rad/s</strong></span>
+            <span class="chip">θ₁ <strong id="thetaValue">0.0°</strong></span>
+            <span class="chip">ω₁ <strong id="omegaValue">0.00 rad/s</strong></span>
             <span class="chip">t <strong id="simTime">0.0 s</strong></span>
           </div>
-          <div class="stage-overlay" id="stageOverlay">Drag the bob · flick and release to throw it</div>
+          <div class="stage-overlay" id="stageOverlay">Drag any bob · flick and release to throw it</div>
         </section>
 
         <section class="controls-bar" aria-label="Controls">
@@ -48,6 +48,14 @@
               <span class="control-value" id="lengthValue">1.60 m</span>
             </div>
             <input type="range" id="lengthRange" min="0.4" max="2" step="0.05" value="1.6" />
+          </div>
+
+          <div class="control control-links">
+            <div class="control-label">
+              <label for="nRange">Links n</label>
+              <span class="control-value" id="nValue">3</span>
+            </div>
+            <input type="range" id="nRange" min="1" max="6" step="1" value="3" />
           </div>
 
           <div class="control">
@@ -81,7 +89,7 @@
       <!-- Lagrangian / Hamiltonian view -->
       <section id="plotsView" class="view" role="tabpanel" aria-labelledby="tabPlots" hidden>
         <div class="plots-head">
-          <h2>Energies over time <span class="plots-sub">(m = 1 kg, V = 0 at the bottom · last 20 s)</span></h2>
+          <h2>Energies over time <span class="plots-sub">(each mass 1 kg, V = 0 at the bottom · last 20 s)</span></h2>
           <div class="value-chips">
             <span class="chip">T <strong id="kineticValue">0.00 J</strong></span>
             <span class="chip">V <strong id="potentialValue">0.00 J</strong></span>
@@ -112,16 +120,16 @@
 
         <div class="equation-strip">
           <div class="eq-box">
-            <code>T = ½mL²ω²</code>
-            <span>kinetic energy</span>
+            <code>T = Σ ½ mᵢvᵢ²</code>
+            <span>kinetic energy of all the masses</span>
           </div>
           <div class="eq-box">
-            <code>V = mgL(1 − cos θ)</code>
-            <span>potential energy, zero at the bottom</span>
+            <code>V = Σ mᵢ·g·hᵢ</code>
+            <span>potential energy; hᵢ is mass i's height above its lowest point</span>
           </div>
           <div class="eq-box">
             <code>ℒ = T − V &nbsp;·&nbsp; ℋ = T + V</code>
-            <span>undamped &amp; untouched, ℋ stays constant while ℒ swings between ±ℋ — drag the bob, change L or g, or add damping and watch ℋ move</span>
+            <span>undamped &amp; untouched, ℋ stays constant — drag any mass, change L or g, or add damping and watch ℋ move</span>
           </div>
         </div>
       </section>

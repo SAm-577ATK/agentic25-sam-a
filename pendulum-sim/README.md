@@ -1,10 +1,17 @@
 # Pendulum Simulation
 
-A browser-based simple pendulum built with Bun, in a full-window layout with
-two views: the simulation itself, and a live energy-plots view. The motion is
+A browser-based pendulum simulator built with Bun, in a full-window layout
+with two views: the simulation itself, and a live energy-plots view. Motion is
 integrated with classic fourth-order Runge–Kutta (RK4) at a fixed 480 Hz
-sub-step; the rod length is set with a slider; and the bob can be dragged
-around with the mouse (or a finger) — flick it and let go to throw it.
+sub-step.
+
+It simulates an **n-link pendulum** (1–6 point masses on massless rigid
+links, hinged in a chain from a fixed pivot — the classic chaotic multi-link
+system). The equations come from the Lagrangian
+`ℒ = Σ ½mᵢvᵢ² − Σ mᵢghᵢ` and are integrated in matrix form
+`M(θ)·θ̈ + bias(θ,ω) + damping·M·ω = 0`, solved by Gaussian elimination at
+every RK4 stage. For n = 1 this reduces exactly to the familiar
+`θ″ = −(g/L)·sin θ − c·ω`.
 
 ## Views
 
@@ -13,36 +20,44 @@ in the background whichever view you're on.
 
 ### Pendulum
 
-- The stage fills the whole window, with the pendulum hanging from a stand so
-  the bob's full circular path — including loops over the top — stays in frame.
-- **Length slider** (0.40–2.00 m) in the bottom control bar — changes the rod
-  live, mid-swing if you like. A longer rod swings more slowly:
-  `T ≈ 2π√(L/g)`.
-- **Draggable bob** — grab the mass and pull it around (it's projected onto
-  the rod's circle, so the rod length always matches the slider). Your hand's
-  angular speed over the last ~120 ms becomes the pendulum's ω on release, so
-  flicking throws the bob; holding still first lets go gently.
-- Gravity (1–25 m/s²) and damping sliders, optional trail, pause/reset, and
-  compact θ / ω / time chips overlaid on the stage.
+- The stage fills the whole window, with the chain hanging from a stand so
+  the masses' full range of motion — including loops over the top — stays in
+  frame.
+- **Length slider** (0.40–2.00 m total, split equally over the links) and a
+  **Links n slider** (1–6) in the bottom control bar. Changing n preserves
+  the existing links' angles/velocities and appends new links continuing the
+  motion. Gravity (1–25 m/s²) and damping sliders, optional per-mass trails,
+  pause/reset, and compact θ₁ / ω₁ / time chips overlaid on the stage.
+- **Drag any mass** (they're numbered and colour-coded) with mouse or touch.
+  Dragging is *constrained dynamics*, not a freeze: the grabbed link's angle
+  follows your hand (projected onto its circle around the previous joint,
+  with your hand's angular velocity/acceleration as the constraint), while
+  **every other link keeps simulating under gravity through the coupled
+  equations**. Flick and release to throw the grabbed mass — the rest of the
+  chain carries on from wherever the interaction left it. Holding a middle
+  mass still while the upstream links swing is a great way to feel the
+  coupling.
+- Beyond n ≈ 2 the motion is chaotic: tiny changes amplify exponentially,
+  which is why dragging and releasing is so unpredictable (and fun) at n = 3+.
 
 ### Lagrangian & Hamiltonian
 
-Real-time scrolling plots (last 20 s) of the two energy functions for a
-1 kg bob, with T, V, ℒ and ℋ values shown live:
+Real-time scrolling plots (last 20 s) of the two energy functions, with each
+bob 1 kg, summed over all masses:
 
 ```
-T = ½mL²ω²            (kinetic energy)
-V = mgL(1 − cos θ)    (potential energy, zero at the bottom)
+T = Σ ½mᵢvᵢ²          (kinetic energy)
+V = Σ mᵢ·g·hᵢ         (potential, hᵢ = height above the all-down state)
 ℒ = T − V             (Lagrangian)
 ℋ = T + V             (Hamiltonian = total energy)
 ```
 
-- **Undamped and untouched, ℋ is a flat line** (RK4 conserves it) while ℒ
-  oscillates between −ℋ at the turning points and +ℋ at the bottom.
-- **Drag the bob, change L or g, or add damping** and watch ℋ move: dragging
-  injects/removes energy, damping drains it, lengthening the rod raises V.
+- **Undamped and untouched, ℋ is a flat line** (RK4 conserves it to <10⁻⁵
+  relative over chaotic 8 s runs) while ℒ swings around.
+- **Drag a mass, change n/L/g, or add damping** and watch ℋ move: dragging
+  injects/removes energy through the constraint, damping drains it.
 - The chart timeline advances while the pendulum runs or is being dragged and
-  freezes while paused. "Reset swing" clears the plot history.
+  freezes while paused. Reset (or changing n) clears the plot history.
 
 ## Run locally
 
@@ -67,35 +82,49 @@ bun run start
 bun test
 ```
 
-The suite covers `public/physics.js` directly: derivative signs (including
-damping), RK4 not mutating its input, energy conservation to <10⁻⁶ relative
-over 20 s undamped, full-loop swings, damping draining energy, the measured
-period matching `2π√(L/g)` for small swings and exceeding it for large ones,
-the Lagrangian/Hamiltonian identities (ℋ−ℒ = 2V, ℋ+ℒ = 2T; ℒ = ±ℋ at turning
-points and the bottom; ℋ conserved while ℒ swings between ±ℋ), and the
-angle/offset helpers the dragging relies on.
+The suite covers `public/physics.js` directly:
+
+- Single-link behaviour unchanged: derivative signs, RK4 purity, energy
+  conservation, measured period vs `2π√(L/g)`.
+- n-link accelerations match the textbook double-pendulum equations to
+  machine precision; n = 1 array form matches the legacy step exactly.
+- Chaotic n = 3: ℋ conserved to <10⁻⁵ relative over 8 s at 480 Hz (a strong
+  check on the Coriolis terms), ℒ not conserved; damping drains ℋ.
+- Constrained dynamics: a driven link takes its prescribed acceleration
+  while the others solve coupled; RK4 with a constant-velocity constraint
+  tracks the prescribed motion.
+- ℒ/ℋ identities (ℋ−ℒ = 2V, ℋ+ℒ = 2T), forward kinematics, and the
+  angle/offset helpers the dragging relies on.
 
 ## Project structure
 
 - `server.js` — small Bun static file server
 - `public/index.html` — UI layout (tabbed Pendulum / energies views)
 - `public/styles.css` — styles
-- `public/app.js` — canvas rendering, fixed-step loop, sliders, drag & throw,
-  ℒ/ℋ recording and chart drawing
-- `public/physics.js` — pure RK4 pendulum maths (`rk4Step`, derivatives,
-  period, energies, Lagrangian/Hamiltonian, geometry helpers)
+- `public/app.js` — canvas rendering, fixed-step loop, sliders, constrained
+  dragging of any mass, ℒ/ℋ recording and chart drawing
+- `public/physics.js` — pure pendulum maths: RK4, single- and n-link
+  equations (mass matrix + Gaussian solve), constrained-link support,
+  energies/Lagrangian/Hamiltonian, geometry helpers
 - `test/physics.test.js` — `bun test` suite for `physics.js`
 
 ## Notes
 
-- The bob's mass is fixed at 1 kg for the ℒ/ℋ plots (the motion itself is
-  mass-independent). V is referenced to zero at the lowest point, so
-  ℋ ≥ 0 and equals the specific energy × m.
-- The period shown by the physics helpers is the *small-angle* approximation;
-  real large-angle swings are slower. You can see the amplitude effect in the
-  ℒ plot: the swing period stretches as you drag the bob higher.
-- While you hold the bob, integration pauses but your Pause/Resume state is
-  preserved; on release the estimated throw velocity always applies.
+- **Model**: point masses on massless, rigid, frictionless links (the
+  standard chaotic n-pendulum), in uniform gravity, with optional
+  mass-matrix-proportional viscous damping (`θ̈` gets a `−c·ω`-style term;
+  c = 0 is frictionless). Air resistance, link flex, and joint friction
+  beyond the damping slider are not modelled.
+- All bobs are 1 kg (motion of the chain *does* depend on relative masses in
+  general, but here they're equal); V is zero when every link hangs straight
+  down, so ℋ ≥ 0.
+- While you hold a mass, the rest of the chain simulates in real time and
+  your Pause/Resume state is preserved — releasing while paused leaves the
+  whole chain frozen with the throw velocity stored on the grabbed link.
 - Changing the length doesn't rescale the view — the pixel-to-metre scale is
-  fixed from the maximum length and the stage geometry, so you can see the
-  rod grow and shrink inside its stand.
+  fixed from the maximum total length and the stage geometry, so you can see
+  the chain grow and shrink inside its stand.
+- The small-angle period `T ≈ 2π√(L/g)` (in the physics helpers/tests) is a
+  single-link concept; for n > 1 the chain has n normal-mode frequencies
+  (e.g. ω² = (g/l)(2 ± √2) for an equal double pendulum) before chaos takes
+  over at larger amplitudes.

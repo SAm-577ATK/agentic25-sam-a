@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import {
+  accelerations,
   angleFromOffset,
   bobOffset,
   hamiltonian,
+  hamiltonianState,
   kineticEnergy,
+  kineticEnergyState,
   lagrangian,
+  lagrangianState,
+  massMatrix,
+  massPositions,
   pendulumDerivatives,
   potentialEnergy,
+  potentialEnergyState,
   rk4Step,
   smallAnglePeriod,
   specificEnergy,
@@ -237,5 +244,149 @@ describe("Lagrangian ℒ = T − V and Hamiltonian ℋ = T + V", () => {
     const h0 = hamiltonian(start.theta, start.omega, P);
     const end = simulate(start, 10, 1 / 480, { ...P, damping: 0.1 });
     expect(hamiltonian(end.theta, end.omega, P)).toBeLessThan(h0 * 0.5);
+  });
+});
+
+describe("n-link pendulum", () => {
+  const P3 = {
+    lengths: [0.6, 0.5, 0.4],
+    masses: [1, 0.7, 1.3],
+    gravity: 9.81,
+    damping: 0,
+  };
+
+  test("n = 1 array form matches the legacy single-link step", () => {
+    const legacy = { theta: 0.7, omega: -0.4 };
+    const params = { length: 1.3, gravity: 9.81, damping: 0.05 };
+    let a = { ...legacy };
+    let b = { thetas: [0.7], omegas: [-0.4] };
+    for (let i = 0; i < 200; i++) {
+      a = rk4Step(a, 1 / 480, params);
+      b = rk4Step(b, 1 / 480, { lengths: [1.3], masses: [2], gravity: 9.81, damping: 0.05 });
+    }
+    expect(b.thetas[0]).toBeCloseTo(a.theta, 10);
+    expect(b.omegas[0]).toBeCloseTo(a.omega, 10);
+  });
+
+  test("with no gravity and no motion, every acceleration is zero", () => {
+    const a = accelerations([0.3, -2.0, 1.1], [0, 0, 0], { ...P3, gravity: 0 });
+    for (const v of a) expect(v).toBeCloseTo(0, 12);
+  });
+
+  // The textbook double-pendulum equations (e.g. Wikipedia, "Double pendulum").
+  function standardDouble(t1, t2, w1, w2, m1, m2, l1, l2, g) {
+    const den = 2 * m1 + m2 - m2 * Math.cos(2 * t1 - 2 * t2);
+    const a1 =
+      (-g * (2 * m1 + m2) * Math.sin(t1) -
+        m2 * g * Math.sin(t1 - 2 * t2) -
+        2 * Math.sin(t1 - t2) * m2 * (w2 ** 2 * l2 + w1 ** 2 * l1 * Math.cos(t1 - t2))) /
+      (l1 * den);
+    const a2 =
+      (2 *
+        Math.sin(t1 - t2) *
+        (w1 ** 2 * l1 * (m1 + m2) + g * (m1 + m2) * Math.cos(t1) + w2 ** 2 * l2 * m2 * Math.cos(t1 - t2))) /
+      (l2 * den);
+    return [a1, a2];
+  }
+
+  test("n = 2 accelerations match the standard double-pendulum equations", () => {
+    const cases = [
+      [0.7, -1.1, 0.4, -0.9, 1.3, 0.7, 0.8, 0.5, 9.81],
+      [2.2, 0.3, -1.4, 2.0, 2.0, 1.0, 1.2, 0.9, 9.81],
+      [-0.4, 2.8, 1.1, 0.2, 0.5, 2.5, 0.6, 1.4, 3.71],
+      [0.01, -0.02, 0.3, -0.2, 1.7, 0.3, 0.45, 0.65, 1.62],
+    ];
+    for (const [t1, t2, w1, w2, m1, m2, l1, l2, g] of cases) {
+      const mine = accelerations([t1, t2], [w1, w2], { lengths: [l1, l2], masses: [m1, m2], gravity: g });
+      const std = standardDouble(t1, t2, w1, w2, m1, m2, l1, l2, g);
+      expect(mine[0]).toBeCloseTo(std[0], 9);
+      expect(mine[1]).toBeCloseTo(std[1], 9);
+    }
+  });
+
+  test("massPositions accumulates link offsets (y down)", () => {
+    const pos = massPositions(
+      { thetas: [0, Math.PI / 2], omegas: [0, 0] },
+      { lengths: [2, 3] },
+    );
+    expect(pos[0]).toEqual({ x: 0, y: 2 });
+    expect(pos[1].x).toBeCloseTo(3, 12);
+    expect(pos[1].y).toBeCloseTo(2, 12);
+  });
+
+  test("kinetic energy equals ½·ωᵀ·M·ω", () => {
+    const s = { thetas: [0.9, -1.4, 2.1], omegas: [0.6, -1.1, 0.3] };
+    const M = massMatrix(s.thetas, P3);
+    let quad = 0;
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 3; j++) quad += s.omegas[i] * M[i][j] * s.omegas[j];
+    expect(kineticEnergyState(s, P3)).toBeCloseTo(0.5 * quad, 10);
+  });
+
+  test("energies vanish in the hanging-at-rest state", () => {
+    const s = { thetas: [0, 0, 0], omegas: [0, 0, 0] };
+    expect(kineticEnergyState(s, P3)).toBe(0);
+    expect(potentialEnergyState(s, P3)).toBe(0);
+    expect(lagrangianState(s, P3)).toBe(0);
+    expect(hamiltonianState(s, P3)).toBe(0);
+  });
+
+  test("chaotic n = 3: ℋ is conserved to <1e-5 relative over 8 s", () => {
+    const start = { thetas: [1.0, 2.0, -1.2], omegas: [0, 0.3, -0.2] };
+    const h0 = hamiltonianState(start, P3);
+    let s = start;
+    let lagMin = Infinity;
+    let lagMax = -Infinity;
+    for (let t = 0; t < 8; t += 1 / 480) {
+      s = rk4Step(s, 1 / 480, P3);
+      const l = lagrangianState(s, P3);
+      lagMin = Math.min(lagMin, l);
+      lagMax = Math.max(lagMax, l);
+    }
+    expect(Math.abs(hamiltonianState(s, P3) - h0) / Math.abs(h0)).toBeLessThan(1e-5);
+    // …while ℒ explores a wide range (chaos does not conserve ℒ).
+    expect(lagMax - lagMin).toBeGreaterThan(Math.abs(h0));
+  });
+
+  test("damping drains ℋ for n = 3 as well", () => {
+    const start = { thetas: [1.0, 2.0, -1.2], omegas: [0, 0.3, -0.2] };
+    const h0 = hamiltonianState(start, P3);
+    const end = simulate(start, 8, 1 / 480, { ...P3, damping: 0.15 });
+    expect(hamiltonianState(end, P3)).toBeLessThan(h0 * 0.5);
+  });
+
+  test("a driven link takes the prescribed acceleration; the rest still solve coupled", () => {
+    const thetas = [0.8, -1.3, 0.4];
+    const omegas = [0.5, -0.2, 0.9];
+    const free = accelerations(thetas, omegas, P3);
+    // Constraining link 3 to its natural acceleration must not disturb the rest.
+    const driven = accelerations(thetas, omegas, P3, { index: 2, alpha: free[2], omega: omegas[2] });
+    expect(driven[2]).toBe(free[2]);
+    expect(driven[0]).toBeCloseTo(free[0], 9);
+    expect(driven[1]).toBeCloseTo(free[1], 9);
+    // Constraining it to rest (α = 0) gives a different, coupled response upstream.
+    const held = accelerations(thetas, omegas, P3, { index: 2, alpha: 0, omega: omegas[2] });
+    expect(held[2]).toBe(0);
+    expect(held[0]).not.toBeCloseTo(free[0], 3);
+  });
+
+  test("rk4Step with a constraint keeps the driven link on its prescribed motion", () => {
+    // Hold link 2 (index 1) rotating at constant ω = 0.5, α = 0 from rest angles.
+    let s = { thetas: [0.5, 0.9], omegas: [0.1, 0.5] };
+    const p = { lengths: [0.7, 0.6], masses: [1, 1], gravity: 9.81, damping: 0 };
+    for (let i = 0; i < 480; i++) {
+      s = rk4Step(s, 1 / 480, p, { index: 1, alpha: 0, omega: 0.5 });
+    }
+    expect(s.thetas[1]).toBeCloseTo(0.9 + 0.5, 6); // 1 s at ω = 0.5
+    expect(s.omegas[1]).toBeCloseTo(0.5, 12);
+  });
+
+  test("rejects mismatched state/params sizes and bad links", () => {
+    expect(() =>
+      accelerations([0, 0], [0, 0], { lengths: [1, 1, 1], masses: [1, 1, 1] }),
+    ).toThrow(RangeError);
+    expect(() => massMatrix([0], { lengths: [1, -1], masses: [1, 1] })).toThrow(RangeError);
+    expect(() => massMatrix([0, 0], { lengths: [1, 1], masses: [1] })).toThrow(RangeError);
+    expect(() => accelerations([0], [0], { lengths: [1] }, { index: 5, alpha: 0 })).toThrow(RangeError);
   });
 });
