@@ -381,6 +381,28 @@ describe("n-link pendulum", () => {
     expect(s.omegas[1]).toBeCloseTo(0.5, 12);
   });
 
+  test("external torques enter through the mass matrix (M·Δα = τ)", () => {
+    const thetas = [0.7, -1.2, 2.0];
+    const omegas = [0.4, -0.8, 1.1];
+    const tau = [0, 5, -3];
+    const a0 = accelerations(thetas, omegas, P3);
+    const a1 = accelerations(thetas, omegas, P3, null, tau);
+    const M = massMatrix(thetas, P3);
+    for (let i = 0; i < 3; i++) {
+      let s = 0;
+      for (let j = 0; j < 3; j++) s += M[i][j] * (a1[j] - a0[j]);
+      expect(s).toBeCloseTo(tau[i], 9);
+    }
+  });
+
+  test("a constant torque on a free single link gives α = τ/(mL²) (zero-g spin-up)", () => {
+    let s = { thetas: [0], omegas: [0] };
+    const p = { lengths: [1], masses: [2], gravity: 0, damping: 0 };
+    for (let i = 0; i < 480; i++) s = rk4Step(s, 1 / 480, p, null, [4]);
+    expect(s.omegas[0]).toBeCloseTo(2, 9); // α = 4/(2·1²) = 2 rad/s² for 1 s
+    expect(s.thetas[0]).toBeCloseTo(1, 9);
+  });
+
   test("rejects mismatched state/params sizes and bad links", () => {
     expect(() =>
       accelerations([0, 0], [0, 0], { lengths: [1, 1, 1], masses: [1, 1, 1] }),

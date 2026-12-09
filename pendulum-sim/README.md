@@ -2,8 +2,10 @@
 
 A browser-based pendulum simulator built with Bun, in a full-window layout
 with two views: the simulation itself, and a live energy-plots view. Motion is
-integrated with classic fourth-order Runge–Kutta (RK4) at a fixed 480 Hz
-sub-step.
+integrated with classic fourth-order Runge–Kutta (RK4) using adaptive
+sub-stepping (960 Hz base rate, shrinking the step to at most 0.01 rad of
+rotation per step — down to 3840 Hz — whenever links move fast, so energy
+stays accurate through violent chaotic whips).
 
 It simulates an **n-link pendulum** (1–6 point masses on massless rigid
 links, hinged in a chain from a fixed pivot — the classic chaotic multi-link
@@ -29,14 +31,18 @@ in the background whichever view you're on.
   motion. Gravity (1–25 m/s²) and damping sliders, optional per-mass trails,
   pause/reset, and compact θ₁ / ω₁ / time chips overlaid on the stage.
 - **Drag any mass** (they're numbered and colour-coded) with mouse or touch.
-  Dragging is *constrained dynamics*, not a freeze: the grabbed link's angle
-  follows your hand (projected onto its circle around the previous joint,
-  with your hand's angular velocity/acceleration as the constraint), while
-  **every other link keeps simulating under gravity through the coupled
-  equations**. Flick and release to throw the grabbed mass — the rest of the
-  chain carries on from wherever the interaction left it. Holding a middle
-  mass still while the upstream links swing is a great way to feel the
-  coupling.
+  The hand is modelled as a *bounded spring-damper grip* on the grabbed link
+  (critically damped, ~18 rad/s, with a clamped maximum acceleration),
+  applied as a torque through the coupled equations — so while you hold one
+  mass, **every other link keeps simulating under gravity**, and the grabbed
+  bob settles onto the pointer within a degree or so (it trails slightly on
+  fast flicks, like a loose grip; that's deliberate). A hard kinematic pin
+  was tried first and removed: pinning a link to a moving pointer forms a
+  feedback loop through the upstream joints that pumps energy in and whips
+  the chain chaotically. Flick and release to throw the grabbed mass — the
+  rest of the chain carries on from wherever the interaction left it.
+  Holding a middle mass still while the upstream links swing is a great way
+  to feel the coupling.
 - Beyond n ≈ 2 the motion is chaotic: tiny changes amplify exponentially,
   which is why dragging and releasing is so unpredictable (and fun) at n = 3+.
 
@@ -55,7 +61,7 @@ V = Σ mᵢ·g·hᵢ         (potential, hᵢ = height above the all-down state)
 - **Undamped and untouched, ℋ is a flat line** (RK4 conserves it to <10⁻⁵
   relative over chaotic 8 s runs) while ℒ swings around.
 - **Drag a mass, change n/L/g, or add damping** and watch ℋ move: dragging
-  injects/removes energy through the constraint, damping drains it.
+  does work through the spring-hand torque, damping drains energy.
 - The chart timeline advances while the pendulum runs or is being dragged and
   freezes while paused. Reset (or changing n) clears the plot history.
 
@@ -90,9 +96,9 @@ The suite covers `public/physics.js` directly:
   machine precision; n = 1 array form matches the legacy step exactly.
 - Chaotic n = 3: ℋ conserved to <10⁻⁵ relative over 8 s at 480 Hz (a strong
   check on the Coriolis terms), ℒ not conserved; damping drains ℋ.
-- Constrained dynamics: a driven link takes its prescribed acceleration
-  while the others solve coupled; RK4 with a constant-velocity constraint
-  tracks the prescribed motion.
+- External (hand) torques enter through the mass matrix (`M·Δα = τ`), a
+  constant torque spins a free link at exactly τ/(mL²), and the driven-link
+  constraint API still solves the remaining links coupled.
 - ℒ/ℋ identities (ℋ−ℒ = 2V, ℋ+ℒ = 2T), forward kinematics, and the
   angle/offset helpers the dragging relies on.
 
@@ -101,7 +107,7 @@ The suite covers `public/physics.js` directly:
 - `server.js` — small Bun static file server
 - `public/index.html` — UI layout (tabbed Pendulum / energies views)
 - `public/styles.css` — styles
-- `public/app.js` — canvas rendering, fixed-step loop, sliders, constrained
+- `public/app.js` — canvas rendering, adaptive-step loop, sliders, spring-hand
   dragging of any mass, ℒ/ℋ recording and chart drawing
 - `public/physics.js` — pure pendulum maths: RK4, single- and n-link
   equations (mass matrix + Gaussian solve), constrained-link support,

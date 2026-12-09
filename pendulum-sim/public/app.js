@@ -4,6 +4,7 @@ import {
   hamiltonianState,
   kineticEnergyState,
   lagrangianState,
+  massMatrix,
   massPositions,
   potentialEnergyState,
   rk4Step,
@@ -15,11 +16,22 @@ import {
 
 const MAX_LENGTH = 2.0; // m — total rod length at the slider's maximum
 const MASS = 1; // kg per bob — ℒ and ℋ are plotted in joules
-const FIXED_DT = 1 / 480; // s — RK4 sub-step; small enough that undamped energy is conserved
+// Adaptive RK4 sub-stepping: the step shrinks as links speed up so no link
+// rotates more than MAX_ANGLE_STEP per step. Base rate 960 Hz (chaotic-motion
+// energy drift ~1e-7 J), up to 3840 Hz during violent whips.
+const MAX_DT = 1 / 960; // s
+const MIN_DT = 1 / 3840; // s
+const MAX_ANGLE_STEP = 0.01; // rad per sub-step at the fastest link
+const MAX_SUBSTEPS = 320; // per frame; beyond this, excess time is dropped
 const MAX_FRAME_DT = 0.05; // s — clamp long frames (tab switch) to avoid a spiral of death
 const GRAB_SLACK = 18; // px of extra tolerance around a bob when grabbing
-const MAX_DRAG_OMEGA = 20; // rad/s — sanity clamp on hand-driven angular velocity
-const MAX_DRAG_ALPHA = 500; // rad/s² — sanity clamp on hand-driven angular acceleration
+// The hand is a bounded spring-damper (see handTorque), never a hard pin:
+// stiffness/damping give a critically-damped ~18 rad/s grip, and the
+// acceleration it can apply to the grabbed link is clamped.
+const HAND_WN = 18; // rad/s — grip stiffness frequency
+const HAND_ZETA = 1.0; // grip damping ratio (1 = critical)
+const HAND_MAX_ALPHA = 140; // rad/s² — max acceleration the hand can apply
+const MAX_DRAG_OMEGA = 15; // rad/s — clamp on the estimated hand velocity (feedforward)
 const CHART_WINDOW = 20; // s of ℒ/ℋ history shown in the plots view
 const CHART_BUFFER = 25; // s of history kept in memory
 
@@ -224,21 +236,24 @@ function updateReadouts() {
   hamiltonianNow.textContent = fmtJ(e.hamiltonian);
 }
 
-// --- Dragging (constrained dynamics) ------------------------------------------
-// Grabbing mass k pins that link's angle to your hand: the angle is continuously
-// projected onto the pointer direction from the previous joint, with the hand's
-// angular velocity/acceleration as the constraint. Every other link is NOT
-// frozen — it keeps simulating under gravity through the coupled equations,
-// with the hand's constraint applied (see accelerations() in physics.js).
-// On release the constraint simply lifts; the state already carries the hand's
-// velocity on the dragged link and the simulated velocities everywhere else.
+// --- Dragging (compliant hand) -------------------------------------------------
+// Grabbing mass k applies a bounded spring-damper torque to that link pulling
+// it toward the pointer (see handTorque), like a real hand gripping loosely.
+// There is deliberately NO hard kinematic pin and NO per-sub-step projection:
+// pinning a link to a moving pointer with estimated accelerations forms a
+// feedback loop through the upstream joints (their motion changes the desired
+// angle, which changes the estimated hand acceleration, which whips the
+// upstream links harder) and pumps energy in until the chain explodes into
+// violent chaos. A clamped spring torque cannot do that: it is continuous,
+// bounded, and the whole system remains an ordinary ODE that RK4 integrates
+// stably. Every other link still simulates fully through the coupling, and on
+// release the torque just stops — velocities are whatever the physics reached.
 
 let dragging = false;
 let dragIndex = -1;
 let dragPointerId = null;
 let dragPointer = { x: 0, y: 0 };
-let constraintOmega = 0;
-let constraintAlpha = 0;
+let desiredOmega = 0; // smoothed estimate of the hand's angular velocity (feedforward)
 let dragDesiredSamples = []; // [{ t: ms, theta }] — desired angle per frame, for hand-velocity estimation
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -296,15 +311,12 @@ function estimateDragOmega(now = performance.now()) {
 }
 
 function endDragState() {
-  if (dragging && dragIndex >= 0) {
-    const omega = estimateDragOmega();
-    if (omega !== null) state.omegas[dragIndex] = omega;
-  }
+  // No velocity injection on release: the spring hand has been driving the
+  // link through the physics all along, so its simulated velocity is correct.
   dragging = false;
   dragIndex = -1;
   dragPointerId = null;
-  constraintOmega = 0;
-  constraintAlpha = 0;
+  desiredOmega = 0;
   dragDesiredSamples = [];
   canvas.style.cursor = "default";
   setHeldUI(false);
@@ -329,8 +341,7 @@ canvas.addEventListener("pointerdown", (event) => {
   dragIndex = idx;
   dragPointerId = event.pointerId;
   dragPointer = point;
-  constraintOmega = state.omegas[idx];
-  constraintAlpha = 0;
+  desiredOmega = state.omegas[idx];
   dragDesiredSamples = [];
   canvas.style.cursor = "grabbing";
   setHeldUI(true);
@@ -340,7 +351,7 @@ canvas.addEventListener("pointerdown", (event) => {
 canvas.addEventListener("pointermove", (event) => {
   const point = pointerPosition(event);
   if (dragging && event.pointerId === dragPointerId) {
-    dragPointer = point; // consumed by the constrained integrator each sub-step
+    dragPointer = point; // consumed by the hand torque each sub-step
   } else if (!dragging && event.pointerType === "mouse") {
     canvas.style.cursor = hitMass(point) >= 0 ? "grab" : "default";
   }
@@ -355,22 +366,69 @@ canvas.addEventListener("pointerup", endDrag);
 canvas.addEventListener("pointercancel", endDrag);
 
 /**
- * One fixed sub-step with the dragged link kinematically driven by the hand.
- * The link's angle is projected onto the hand's desired angle (recomputed
- * against the moving previous joint), while its velocity/acceleration —
- * estimated per frame from the desired-angle history in frame() — drive the
- * coupled solve for the rest of the chain.
+ * Generalized torques for the hand: a spring-damper on the dragged link
+ * pulling its angle toward the pointer direction (recomputed against the
+ * moving previous joint each sub-step), scaled by the link's mass-matrix
+ * diagonal so the applied angular acceleration is the clamped quantity.
+ * Returns null when not dragging (free simulation).
  */
-function stepConstrained(dt) {
+function handTorque() {
+  if (!dragging || dragIndex < 0) return null;
   const desired = computeDesiredTheta();
-  if (desired !== null) state.thetas[dragIndex] = desired;
-  state.omegas[dragIndex] = constraintOmega;
+  if (desired === null) return null; // pointer on the previous joint: no grip direction
+  const torques = Array(nLinks).fill(0);
+  const err = desired - state.thetas[dragIndex];
+  // PD control toward the desired angle: +stiffness on (desired − θ),
+  // −damping on (ω − ω_desired). (Sign matters: inverted, the hand pushes
+  // the bob away from the pointer.)
+  const alphaHand = clamp(
+    HAND_WN ** 2 * err - 2 * HAND_ZETA * HAND_WN * (state.omegas[dragIndex] - desiredOmega),
+    -HAND_MAX_ALPHA,
+    HAND_MAX_ALPHA,
+  );
+  const M = massMatrix(state.thetas, linkParams());
+  torques[dragIndex] = M[dragIndex][dragIndex] * alphaHand;
+  return torques;
+}
 
-  state = rk4Step(state, dt, linkParams(), {
-    index: dragIndex,
-    alpha: constraintAlpha,
-    omega: constraintOmega,
-  });
+function stepOnce(dt) {
+  state = rk4Step(state, dt, linkParams(), null, handTorque());
+}
+
+/**
+ * Advance the simulation by frameDt with adaptive RK4 sub-steps: the step
+ * shrinks (down to MIN_DT) whenever any link is moving fast, so energy stays
+ * accurate even through violent chaotic whips. Excess time beyond
+ * MAX_SUBSTEPS in one frame is dropped rather than spiralling. A non-finite
+ * state (should be impossible with bounded torques) resets the swing instead
+ * of killing the animation loop.
+ */
+function advanceSimulation(frameDt) {
+  accumulator += frameDt;
+  let iterations = 0;
+  try {
+    while (accumulator > 1e-12 && iterations < MAX_SUBSTEPS) {
+      const maxOmega = Math.max(
+        1,
+        ...state.omegas.map((v) => Math.abs(v)),
+        Math.abs(desiredOmega),
+      );
+      const bound = clamp(MAX_ANGLE_STEP / maxOmega, MIN_DT, MAX_DT);
+      const dt = Math.min(accumulator, bound);
+      stepOnce(dt);
+      simTime += dt;
+      accumulator -= dt;
+      iterations++;
+    }
+  } catch {
+    iterations = MAX_SUBSTEPS; // fall through to the failsafe below
+  }
+  if (iterations >= MAX_SUBSTEPS) accumulator = 0;
+  if (!state.thetas.every(Number.isFinite) || !state.omegas.every(Number.isFinite)) {
+    state = makeInitialState(nLinks);
+    accumulator = 0;
+    trail.length = 0;
+  }
 }
 
 // --- Controls ----------------------------------------------------------------
@@ -810,38 +868,20 @@ function frame(now) {
   lastTimestamp = now;
 
   if (dragging) {
-    // Per-frame hand-velocity estimate from the desired-angle history.
+    // Per-frame hand-velocity feedforward from the desired-angle history
+    // (smoothed; position agreement comes from the spring torque itself).
     const desiredNow = computeDesiredTheta();
     if (desiredNow !== null) {
       dragDesiredSamples.push({ t: now, theta: desiredNow });
       const est = estimateDragOmega(now);
-      if (est !== null) {
-        const alphaRaw = frameDt > 0 ? (est - constraintOmega) / frameDt : 0;
-        constraintAlpha = clamp(
-          0.5 * alphaRaw + 0.5 * constraintAlpha,
-          -MAX_DRAG_ALPHA,
-          MAX_DRAG_ALPHA,
-        );
-        constraintOmega = est;
-      }
+      if (est !== null) desiredOmega += 0.5 * (est - desiredOmega);
     }
-    // Hand-driven link + fully simulated rest, at the fixed RK4 sub-step.
-    accumulator += frameDt;
-    while (accumulator >= FIXED_DT) {
-      stepConstrained(FIXED_DT);
-      simTime += FIXED_DT;
-      accumulator -= FIXED_DT;
-    }
+    advanceSimulation(frameDt);
     timeline += frameDt;
     recordSample();
     pushTrailPoint();
   } else if (running) {
-    accumulator += frameDt;
-    while (accumulator >= FIXED_DT) {
-      state = rk4Step(state, FIXED_DT, linkParams());
-      simTime += FIXED_DT;
-      accumulator -= FIXED_DT;
-    }
+    advanceSimulation(frameDt);
     timeline += frameDt;
     recordSample();
     pushTrailPoint();

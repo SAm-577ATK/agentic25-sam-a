@@ -57,11 +57,11 @@ function validateState(state) {
  * ({ thetas, omegas }) return { dThetas, dOmegas }. An optional constraint
  * { index, alpha, omega? } drives one link kinematically (see accelerations).
  */
-export function pendulumDerivatives(state, params = {}, constraint = null) {
+export function pendulumDerivatives(state, params = {}, constraint = null, torques = null) {
   if (state && (Array.isArray(state.thetas) || Array.isArray(state.omegas))) {
     const p = resolveLinkParams(params);
     const { thetas, omegas } = normalizeArrays(state, p);
-    return derivativesArrays(thetas, omegas, p, constraint);
+    return derivativesArrays(thetas, omegas, p, constraint, torques);
   }
   validateState(state);
   const p = resolveLinkParams(params);
@@ -70,10 +70,12 @@ export function pendulumDerivatives(state, params = {}, constraint = null) {
   }
   const c = resolveConstraint(constraint, 1);
   if (c) return { dTheta: c.omega ?? state.omega, dOmega: c.alpha };
-  return {
-    dTheta: state.omega,
-    dOmega: -(p.gravity / p.lengths[0]) * Math.sin(state.theta) - p.damping * state.omega,
-  };
+  let dOmega = -(p.gravity / p.lengths[0]) * Math.sin(state.theta) - p.damping * state.omega;
+  if (torques != null) {
+    validateAngleArray(torques, 1, "torques");
+    dOmega += torques[0] / (p.masses[0] * p.lengths[0] ** 2);
+  }
+  return { dTheta: state.omega, dOmega };
 }
 
 /**
@@ -82,7 +84,7 @@ export function pendulumDerivatives(state, params = {}, constraint = null) {
  * An optional constraint { index, alpha, omega? } drives one link
  * kinematically for the duration of the step (see accelerations).
  */
-export function rk4Step(state, dt, params = {}, constraint = null) {
+export function rk4Step(state, dt, params = {}, constraint = null, torques = null) {
   if (!Number.isFinite(dt) || dt < 0) {
     throw new RangeError(`dt must be a non-negative number, got ${dt}`);
   }
@@ -94,7 +96,7 @@ export function rk4Step(state, dt, params = {}, constraint = null) {
       thetas: s.thetas.map((v, i) => v + d.dThetas[i] * f),
       omegas: s.omegas.map((v, i) => v + d.dOmegas[i] * f),
     });
-    const deriv = (s) => derivativesArrays(s.thetas, s.omegas, p, constraint);
+    const deriv = (s) => derivativesArrays(s.thetas, s.omegas, p, constraint, torques);
     const k1 = deriv(start);
     const k2 = deriv(addScaled(start, k1, dt / 2));
     const k3 = deriv(addScaled(start, k2, dt / 2));
@@ -111,7 +113,7 @@ export function rk4Step(state, dt, params = {}, constraint = null) {
 
   validateState(state);
   const p = resolveLinkParams(params);
-  const deriv = (s) => pendulumDerivatives(s, p, constraint);
+  const deriv = (s) => pendulumDerivatives(s, p, constraint, torques);
 
   const k1 = deriv(state);
   const k2 = deriv({
@@ -367,25 +369,29 @@ function solveLinearSystem(matrix, vector) {
  *
  * With `constraint = { index, alpha, omega? }`, link `index` is kinematically
  * driven at the prescribed angular acceleration (and, in the derivatives,
- * angular velocity) — e.g. held by a hand — while every other link's
- * acceleration is solved from the full coupled equations with that
- * constraint applied. This is what lets a dragged mass move while the rest
- * of the chain keeps simulating realistically.
+ * angular velocity), while every other link's acceleration is solved from
+ * the full coupled equations with that constraint applied.
+ *
+ * Prefer `torques` (external generalized torques, N·m per link) for
+ * interaction such as a hand gripping a mass: a bounded spring-damper torque
+ * keeps the system an ordinary ODE and cannot form the feedback loop that a
+ * hard kinematic pin to a moving pointer creates through upstream joints.
  */
-export function accelerations(thetas, omegas, params = {}, constraint = null) {
+export function accelerations(thetas, omegas, params = {}, constraint = null, torques = null) {
   const p = resolveLinkParams(params);
   const n = p.lengths.length;
   validateAngleArray(thetas, n, "thetas");
   validateAngleArray(omegas, n, "omegas");
+  if (torques != null) validateAngleArray(torques, n, "torques");
   const c = resolveConstraint(constraint, n);
 
   const M = massMatrix(thetas, p);
   const bias = biasVector(thetas, omegas, p);
-  // M·α = −bias − damping·M·ω
+  // M·α = −bias − damping·M·ω + τ  (τ = external generalized torques, e.g. a hand)
   const rhs = bias.map((b, i) => {
     let mOmega = 0;
     for (let j = 0; j < n; j++) mOmega += M[i][j] * omegas[j];
-    return -b - p.damping * mOmega;
+    return -b - p.damping * mOmega + (torques ? torques[i] : 0);
   });
 
   if (!c) return solveLinearSystem(M, rhs);
@@ -404,9 +410,9 @@ export function accelerations(thetas, omegas, params = {}, constraint = null) {
   return result;
 }
 
-function derivativesArrays(thetas, omegas, p, constraint) {
+function derivativesArrays(thetas, omegas, p, constraint, torques = null) {
   const c = resolveConstraint(constraint, thetas.length);
-  const dOmegas = accelerations(thetas, omegas, p, c);
+  const dOmegas = accelerations(thetas, omegas, p, c, torques);
   const dThetas = [...omegas];
   if (c) {
     dThetas[c.index] = c.omega ?? omegas[c.index];
