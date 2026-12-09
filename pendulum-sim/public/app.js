@@ -2,16 +2,19 @@ import {
   DEFAULT_GRAVITY,
   angleFromOffset,
   bobOffset,
+  hamiltonian,
+  kineticEnergy,
+  lagrangian,
+  potentialEnergy,
   rk4Step,
-  smallAnglePeriod,
-  specificEnergy,
   unwrapNear,
   wrapAngle,
 } from "./physics.js";
 
 // --- Configuration -----------------------------------------------------------
 
-const MAX_LENGTH = 2.5; // m — matches the length slider's maximum
+const MAX_LENGTH = 2.0; // m — matches the length slider's maximum
+const MASS = 1; // kg — fixed; ℒ and ℋ are plotted in joules for a 1 kg bob
 const FIXED_DT = 1 / 480; // s — RK4 sub-step; small enough that undamped energy is conserved
 const MAX_FRAME_DT = 0.05; // s — clamp long frames (tab switch) to avoid a spiral of death
 const BOB_RADIUS = 26; // px
@@ -19,8 +22,15 @@ const GRAB_SLACK = 18; // px of extra tolerance around the bob when grabbing
 const THROW_WINDOW_MS = 120; // ms of drag history used to estimate release velocity
 const MAX_THROW_OMEGA = 20; // rad/s — sanity clamp on throws
 const START_THETA = 0.9; // rad (~52°)
+const CHART_WINDOW = 20; // s of ℒ/ℋ history shown in the plots view
+const CHART_BUFFER = 25; // s of history kept in memory
 
 // --- DOM ---------------------------------------------------------------------
+
+const simView = document.getElementById("simView");
+const plotsView = document.getElementById("plotsView");
+const tabSim = document.getElementById("tabSim");
+const tabPlots = document.getElementById("tabPlots");
 
 const stageWrap = document.getElementById("stageWrap");
 const canvas = document.getElementById("stage");
@@ -39,13 +49,35 @@ const resetBtn = document.getElementById("resetBtn");
 const statusDot = document.getElementById("statusDot");
 const statusText = document.getElementById("statusText");
 const stageOverlay = document.getElementById("stageOverlay");
-const dragHint = document.getElementById("dragHint");
 
 const thetaValue = document.getElementById("thetaValue");
 const omegaValue = document.getElementById("omegaValue");
-const periodValue = document.getElementById("periodValue");
-const energyValue = document.getElementById("energyValue");
 const simTimeValue = document.getElementById("simTime");
+
+const kineticValue = document.getElementById("kineticValue");
+const potentialValue = document.getElementById("potentialValue");
+const lagrangianValue = document.getElementById("lagrangianValue");
+const hamiltonianValue = document.getElementById("hamiltonianValue");
+const lagrangianNow = document.getElementById("lagrangianNow");
+const hamiltonianNow = document.getElementById("hamiltonianNow");
+
+const charts = {
+  lag: {
+    canvas: document.getElementById("lagrangianChart"),
+    wrap: document.getElementById("lagrangianWrap"),
+    key: "lag",
+    color: "#1f6feb",
+    size: { w: 0, h: 0 },
+  },
+  ham: {
+    canvas: document.getElementById("hamiltonianChart"),
+    wrap: document.getElementById("hamiltonianWrap"),
+    key: "ham",
+    color: "#e07b24",
+    size: { w: 0, h: 0 },
+  },
+};
+for (const chart of Object.values(charts)) chart.ctx = chart.canvas.getContext("2d");
 
 // --- Simulation state --------------------------------------------------------
 
@@ -60,25 +92,55 @@ let accumulator = 0;
 
 let cssWidth = 0;
 let cssHeight = 0;
+const stageSize = { w: 0, h: 0 }; // last fitted stage size, synced to cssWidth/cssHeight
 const trail = [];
 
 function params() {
   return { length, gravity, damping };
 }
 
-// --- Geometry ----------------------------------------------------------------
-
-function pivotPoint() {
-  return { x: cssWidth / 2, y: 62 };
+function energiesFor(omega) {
+  const p = params();
+  return {
+    kinetic: kineticEnergy(omega, p, MASS),
+    potential: potentialEnergy(state.theta, p, MASS),
+    lagrangian: lagrangian(state.theta, omega, p, MASS),
+    hamiltonian: hamiltonian(state.theta, omega, p, MASS),
+  };
 }
 
-// Fixed scale based on the maximum rod length, so changing the slider visibly
-// lengthens/shortens the rod instead of the bob staying put while the view zooms.
+// --- ℒ/ℋ history --------------------------------------------------------------
+// Recorded on the chart timeline, which advances while the pendulum runs or
+// is being dragged (so injecting energy by hand shows up in the plots), and
+// freezes while paused.
+
+let timeline = 0;
+const samples = []; // { t, lag, ham }
+
+function recordSample(omega) {
+  const e = energiesFor(omega);
+  samples.push({ t: timeline, lag: e.lagrangian, ham: e.hamiltonian });
+  while (samples.length > 0 && samples[0].t < timeline - CHART_BUFFER) {
+    samples.shift();
+  }
+}
+
+// --- Geometry ----------------------------------------------------------------
+// The pivot sits mid-stage on a stand, and the pixel scale fits the bob's whole
+// circular path (diameter) inside the stage at maximum length — so loops over
+// the top stay in frame, while the rod still visibly grows/shrinks with the slider.
+
+const CENTER_TOP = 54; // min bob-center y (px from stage top)
+const centerBottom = () => cssHeight - 70; // max bob-center y
+
+function pivotPoint() {
+  return { x: cssWidth / 2, y: (CENTER_TOP + centerBottom()) / 2 };
+}
+
 function pixelsPerMeter() {
-  const { y: pivotY } = pivotPoint();
-  const availH = cssHeight - pivotY - BOB_RADIUS - 34;
-  const availW = cssWidth / 2 - 34;
-  return Math.max(40, Math.min(availH / MAX_LENGTH, availW / MAX_LENGTH));
+  const byHeight = (centerBottom() - CENTER_TOP) / (2 * MAX_LENGTH);
+  const byWidth = (cssWidth - 96) / (2 * MAX_LENGTH);
+  return Math.max(24, Math.min(byHeight, byWidth));
 }
 
 function bobPosition() {
@@ -94,7 +156,6 @@ function updateParamLabels() {
   lengthValue.textContent = `${length.toFixed(2)} m`;
   gravityValue.textContent = `${gravity.toFixed(2)} m/s²`;
   dampingValue.textContent = `${damping.toFixed(3)} s⁻¹`;
-  periodValue.textContent = `${smallAnglePeriod(length, gravity).toFixed(2)} s`;
 }
 
 function updateStatus() {
@@ -109,6 +170,24 @@ function updateStatus() {
     statusText.textContent = "Paused";
   }
   pauseBtn.textContent = running ? "Pause" : "Resume";
+}
+
+function fmtJ(v) {
+  return `${v.toFixed(2)} J`;
+}
+
+function updateReadouts() {
+  const displayOmega = dragging ? estimateOmega() : state.omega;
+  const e = energiesFor(displayOmega);
+  thetaValue.textContent = `${((wrapAngle(state.theta) * 180) / Math.PI).toFixed(1)}°`;
+  omegaValue.textContent = `${displayOmega.toFixed(2)} rad/s`;
+  simTimeValue.textContent = `${simTime.toFixed(1)} s`;
+  kineticValue.textContent = fmtJ(e.kinetic);
+  potentialValue.textContent = fmtJ(e.potential);
+  lagrangianValue.textContent = fmtJ(e.lagrangian);
+  hamiltonianValue.textContent = fmtJ(e.hamiltonian);
+  lagrangianNow.textContent = fmtJ(e.lagrangian);
+  hamiltonianNow.textContent = fmtJ(e.hamiltonian);
 }
 
 // --- Dragging ----------------------------------------------------------------
@@ -151,9 +230,6 @@ function setHeldUI(held) {
     ? "Release to throw it · hold still to let go gently"
     : "Drag the bob · flick and release to throw it";
   stageOverlay.classList.toggle("held", held);
-  dragHint.textContent = held
-    ? "Swing your hand and let go mid-motion to throw the bob."
-    : "Grab the bob and pull it around. Flick and release to throw it.";
 }
 
 canvas.addEventListener("pointerdown", (event) => {
@@ -256,10 +332,96 @@ resetBtn.addEventListener("click", () => {
   state = { theta: START_THETA, omega: 0 };
   simTime = 0;
   accumulator = 0;
+  timeline = 0;
+  samples.length = 0;
   trail.length = 0;
 });
 
-// --- Drawing -----------------------------------------------------------------
+// --- View switching -----------------------------------------------------------
+
+let activeView = "sim";
+
+function fitStage() {
+  if (fitCanvas(canvas, ctx, stageWrap, stageSize)) {
+    cssWidth = stageSize.w;
+    cssHeight = stageSize.h;
+    trail.length = 0;
+  }
+}
+
+function showView(view) {
+  activeView = view;
+  simView.hidden = view !== "sim";
+  plotsView.hidden = view !== "plots";
+  tabSim.classList.toggle("active", view === "sim");
+  tabPlots.classList.toggle("active", view === "plots");
+  tabSim.setAttribute("aria-selected", String(view === "sim"));
+  tabPlots.setAttribute("aria-selected", String(view === "plots"));
+  // Sizes change when a hidden view becomes visible; refit synchronously.
+  if (view === "sim") fitStage();
+  else for (const chart of Object.values(charts)) fitChart(chart);
+}
+
+tabSim.addEventListener("click", () => showView("sim"));
+tabPlots.addEventListener("click", () => showView("plots"));
+
+// --- Sizing --------------------------------------------------------------------
+
+function fitCanvas(canvasEl, ctxEl, wrapEl, size) {
+  const rect = wrapEl.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return false;
+  if (size.w === rect.width && size.h === rect.height && canvasEl.width > 0) return false;
+  size.w = rect.width;
+  size.h = rect.height;
+  const dpr = window.devicePixelRatio || 1;
+  canvasEl.width = Math.round(rect.width * dpr);
+  canvasEl.height = Math.round(rect.height * dpr);
+  ctxEl.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return true;
+}
+
+function fitChart(chart) {
+  fitCanvas(chart.canvas, chart.ctx, chart.wrap, chart.size);
+}
+
+const resizeObserver = new ResizeObserver((entries) => {
+  for (const entry of entries) {
+    if (entry.target === stageWrap) fitStage();
+    else if (entry.target === charts.lag.wrap) fitChart(charts.lag);
+    else if (entry.target === charts.ham.wrap) fitChart(charts.ham);
+  }
+});
+resizeObserver.observe(stageWrap);
+resizeObserver.observe(charts.lag.wrap);
+resizeObserver.observe(charts.ham.wrap);
+fitStage();
+
+// --- Stage drawing -------------------------------------------------------------
+
+function drawStand(pivot, rodMaxPx) {
+  const floorY = cssHeight - 30;
+  const postOffset = Math.min(rodMaxPx + 64, cssWidth / 2 - 28);
+  const barY = pivot.y - 20;
+
+  // Floor line
+  ctx.strokeStyle = "rgba(91, 122, 160, 0.35)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(16, floorY);
+  ctx.lineTo(cssWidth - 16, floorY);
+  ctx.stroke();
+
+  ctx.fillStyle = "#8fa5bd";
+  for (const side of [-1, 1]) {
+    const x = pivot.x + side * postOffset;
+    ctx.fillRect(x - 5, barY, 10, floorY - barY); // post
+    ctx.fillRect(x - 30, floorY - 8, 60, 8); // foot
+  }
+  // Crossbar the pivot hangs from
+  ctx.fillRect(pivot.x - postOffset, barY, postOffset * 2, 12);
+  // Mount down to the pivot
+  ctx.fillRect(pivot.x - 4, barY + 12, 8, pivot.y - barY - 12);
+}
 
 function draw() {
   if (cssWidth === 0 || cssHeight === 0) return;
@@ -270,6 +432,8 @@ function draw() {
   const rodPx = length * scale;
   const bob = bobPosition();
   const wrapped = wrapAngle(state.theta);
+
+  drawStand(pivot, MAX_LENGTH * scale);
 
   // Bob's circular path
   ctx.save();
@@ -308,15 +472,16 @@ function draw() {
   // Angle arc between the vertical and the rod
   if (Math.abs(wrapped) > 0.02) {
     const downAngle = Math.PI / 2; // canvas angle pointing straight down
+    const arcR = Math.max(18, Math.min(58, rodPx * 0.5));
     ctx.save();
     ctx.strokeStyle = "rgba(21, 92, 197, 0.75)";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(pivot.x, pivot.y, 58, downAngle - wrapped, downAngle, wrapped < 0);
+    ctx.arc(pivot.x, pivot.y, arcR, downAngle - wrapped, downAngle, wrapped < 0);
     ctx.stroke();
     const labelAngle = downAngle - wrapped / 2;
-    const lx = pivot.x + Math.cos(labelAngle) * 80;
-    const ly = pivot.y + Math.sin(labelAngle) * 80;
+    const lx = pivot.x + Math.cos(labelAngle) * (arcR + 24);
+    const ly = pivot.y + Math.sin(labelAngle) * (arcR + 24);
     ctx.fillStyle = "#155cc5";
     ctx.font = "600 13px 'Segoe UI', sans-serif";
     ctx.textAlign = "center";
@@ -324,23 +489,6 @@ function draw() {
     ctx.fillText(`θ ${Math.abs(Math.round((wrapped * 180) / Math.PI))}°`, lx, ly);
     ctx.restore();
   }
-
-  // Support beam + mount
-  const beamW = Math.min(380, cssWidth * 0.62);
-  ctx.fillStyle = "#8fa5bd";
-  ctx.fillRect(pivot.x - beamW / 2, 14, beamW, 12);
-  ctx.fillStyle = "#64758a";
-  for (const bx of [pivot.x - beamW / 2 + 10, pivot.x + beamW / 2 - 10]) {
-    ctx.beginPath();
-    ctx.arc(bx, 20, 3, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.strokeStyle = "#33465f";
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(pivot.x, 26);
-  ctx.lineTo(pivot.x, pivot.y);
-  ctx.stroke();
 
   // Rod
   ctx.strokeStyle = dragging ? "#1f6feb" : "#33465f";
@@ -394,33 +542,129 @@ function draw() {
   ctx.fill();
 }
 
-// --- Readouts ----------------------------------------------------------------
+// --- Chart drawing -------------------------------------------------------------
 
-function updateReadouts() {
-  const displayOmega = dragging ? estimateOmega() : state.omega;
-  const wrappedDeg = (wrapAngle(state.theta) * 180) / Math.PI;
-  thetaValue.textContent = `${wrappedDeg.toFixed(1)}°`;
-  omegaValue.textContent = `${displayOmega.toFixed(2)} rad/s`;
-  energyValue.textContent = `${specificEnergy(state.theta, displayOmega, params()).toFixed(2)} J/kg`;
-  simTimeValue.textContent = `${simTime.toFixed(1)} s`;
+function drawChart(chart) {
+  const { w, h } = chart.size;
+  if (w === 0 || h === 0) return;
+  const c = chart.ctx;
+  c.clearRect(0, 0, w, h);
+
+  const L = 56;
+  const R = w - 14;
+  const T = 10;
+  const B = h - 24;
+  const plotW = R - L;
+  const plotH = B - T;
+  if (plotW <= 0 || plotH <= 0) return;
+
+  // Grow from the left edge for the first windowful, then scroll like a scope.
+  const t1 = Math.max(CHART_WINDOW, timeline);
+  const t0 = t1 - CHART_WINDOW;
+  const x = (t) => L + ((t - t0) / CHART_WINDOW) * plotW;
+  const visible = samples.filter((s) => s.t >= t0);
+
+  // Auto-scale to what's in the window (with headroom for a flat line).
+  let ymin = Infinity;
+  let ymax = -Infinity;
+  for (const s of visible) {
+    ymin = Math.min(ymin, s[chart.key]);
+    ymax = Math.max(ymax, s[chart.key]);
+  }
+  if (!Number.isFinite(ymin)) {
+    ymin = -1;
+    ymax = 1;
+  }
+  const range = ymax - ymin;
+  const pad = range < 1e-9 ? Math.max(Math.abs(ymax) * 0.1, 0.5) : range * 0.15;
+  ymin -= pad;
+  ymax += pad;
+  const yRange = ymax - ymin;
+  const y = (v) => T + ((ymax - v) / yRange) * plotH;
+  const decimals = yRange < 3 ? 2 : yRange < 30 ? 1 : 0;
+
+  c.save();
+  c.font = "11px 'Segoe UI', sans-serif";
+  c.textBaseline = "middle";
+
+  // Horizontal gridlines + y labels (joules)
+  c.textAlign = "right";
+  for (let i = 0; i <= 4; i++) {
+    const v = ymin + (yRange * i) / 4;
+    const yy = y(v);
+    c.strokeStyle = "rgba(91, 122, 160, 0.1)";
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(L, yy);
+    c.lineTo(R, yy);
+    c.stroke();
+    c.fillStyle = "#7b8aa0";
+    c.fillText(v.toFixed(decimals), L - 8, yy);
+  }
+
+  // Vertical gridlines every 5 s
+  c.textAlign = "center";
+  for (let t = Math.ceil(t0 / 5) * 5; t <= t1; t += 5) {
+    const xx = x(t);
+    c.strokeStyle = "rgba(91, 122, 160, 0.08)";
+    c.beginPath();
+    c.moveTo(xx, T);
+    c.lineTo(xx, B);
+    c.stroke();
+    c.fillStyle = "#7b8aa0";
+    c.fillText(`${t}s`, xx, h - 12);
+  }
+
+  // Zero line (where the range straddles it)
+  if (ymin < 0 && ymax > 0) {
+    c.strokeStyle = "rgba(51, 70, 95, 0.4)";
+    c.lineWidth = 1.5;
+    c.beginPath();
+    c.moveTo(L, y(0));
+    c.lineTo(R, y(0));
+    c.stroke();
+  }
+
+  // Plot border
+  c.strokeStyle = "rgba(91, 122, 160, 0.18)";
+  c.lineWidth = 1;
+  c.strokeRect(L, T, plotW, plotH);
+
+  if (visible.length === 0) {
+    c.fillStyle = "#7b8aa0";
+    c.font = "600 13px 'Segoe UI', sans-serif";
+    c.fillText("Waiting for data…", L + plotW / 2, T + plotH / 2);
+  } else {
+    c.strokeStyle = chart.color;
+    c.lineWidth = 2;
+    c.lineJoin = "round";
+    c.lineCap = "round";
+    c.beginPath();
+    visible.forEach((s, i) => {
+      const xx = x(s.t);
+      const yy = y(s[chart.key]);
+      if (i === 0) c.moveTo(xx, yy);
+      else c.lineTo(xx, yy);
+    });
+    c.stroke();
+
+    // Current-value dot at the newest sample
+    const last = visible[visible.length - 1];
+    c.fillStyle = chart.color;
+    c.beginPath();
+    c.arc(x(last.t), y(last[chart.key]), 3.5, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = "#ffffff";
+    c.lineWidth = 1.5;
+    c.stroke();
+  }
+  c.restore();
 }
 
-// --- Sizing ------------------------------------------------------------------
-
-function resizeCanvas() {
-  const rect = stageWrap.getBoundingClientRect();
-  if (rect.width === 0 || rect.height === 0) return;
-  cssWidth = rect.width;
-  cssHeight = rect.height;
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(cssWidth * dpr);
-  canvas.height = Math.round(cssHeight * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  trail.length = 0; // pixel trail is invalid after a resize
+function drawCharts() {
+  drawChart(charts.lag);
+  drawChart(charts.ham);
 }
-
-new ResizeObserver(resizeCanvas).observe(stageWrap);
-resizeCanvas();
 
 // --- Main loop ---------------------------------------------------------------
 
@@ -440,19 +684,24 @@ function frame(now) {
   const frameDt = Math.min((now - lastTimestamp) / 1000, MAX_FRAME_DT);
   lastTimestamp = now;
 
-  if (running && !dragging) {
+  if (dragging) {
+    timeline += frameDt;
+    recordSample(estimateOmega());
+    pushTrailPoint();
+  } else if (running) {
     accumulator += frameDt;
     while (accumulator >= FIXED_DT) {
       state = rk4Step(state, FIXED_DT, params());
       simTime += FIXED_DT;
       accumulator -= FIXED_DT;
     }
-    pushTrailPoint();
-  } else if (dragging) {
+    timeline += frameDt;
+    recordSample(state.omega);
     pushTrailPoint();
   }
 
-  draw();
+  if (activeView === "sim") draw();
+  else drawCharts();
   updateReadouts();
   requestAnimationFrame(frame);
 }

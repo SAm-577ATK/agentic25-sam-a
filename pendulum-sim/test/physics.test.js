@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   angleFromOffset,
   bobOffset,
+  hamiltonian,
+  kineticEnergy,
+  lagrangian,
   pendulumDerivatives,
+  potentialEnergy,
   rk4Step,
   smallAnglePeriod,
   specificEnergy,
@@ -153,5 +157,85 @@ describe("geometry helpers (used for dragging)", () => {
     // Reference just below +π, new raw angle just above −π: same neighbourhood.
     const unwrapped = unwrapNear(-Math.PI + 0.05, Math.PI - 0.05);
     expect(unwrapped).toBeCloseTo(Math.PI + 0.05, 10);
+  });
+});
+
+describe("kinetic / potential energy", () => {
+  const P = { length: 1.6, gravity: 9.81 };
+
+  test("at rest at the bottom both energies are zero", () => {
+    expect(kineticEnergy(0, P)).toBe(0);
+    expect(potentialEnergy(0, P)).toBe(0);
+  });
+
+  test("T = ½m(Lω)² and V = mgL(1 − cosθ)", () => {
+    expect(kineticEnergy(2, P, 3)).toBeCloseTo(0.5 * 3 * (1.6 * 2) ** 2, 10);
+    expect(potentialEnergy(1, P, 3)).toBeCloseTo(3 * 9.81 * 1.6 * (1 - Math.cos(1)), 10);
+  });
+
+  test("highest point (θ = π) has V = 2mgL", () => {
+    expect(potentialEnergy(Math.PI, P, 2)).toBeCloseTo(2 * 2 * 9.81 * 1.6, 10);
+  });
+
+  test("rejects a non-positive mass", () => {
+    expect(() => kineticEnergy(1, P, 0)).toThrow(RangeError);
+    expect(() => potentialEnergy(0, P, -2)).toThrow(RangeError);
+  });
+});
+
+describe("Lagrangian ℒ = T − V and Hamiltonian ℋ = T + V", () => {
+  const P = { length: 1.6, gravity: 9.81 };
+
+  test("identities: ℋ − ℒ = 2V and ℋ + ℒ = 2T", () => {
+    const theta = 0.8;
+    const omega = -1.7;
+    const T = kineticEnergy(omega, P, 2);
+    const V = potentialEnergy(theta, P, 2);
+    expect(hamiltonian(theta, omega, P, 2) - lagrangian(theta, omega, P, 2)).toBeCloseTo(2 * V, 10);
+    expect(hamiltonian(theta, omega, P, 2) + lagrangian(theta, omega, P, 2)).toBeCloseTo(2 * T, 10);
+  });
+
+  test("at a turning point (ω = 0): ℋ = V and ℒ = −V", () => {
+    const V = potentialEnergy(1.2, P);
+    expect(hamiltonian(1.2, 0, P)).toBeCloseTo(V, 12);
+    expect(lagrangian(1.2, 0, P)).toBeCloseTo(-V, 12);
+  });
+
+  test("at the bottom (θ = 0): ℋ = ℒ = T", () => {
+    const T = kineticEnergy(3, P);
+    expect(hamiltonian(0, 3, P)).toBeCloseTo(T, 12);
+    expect(lagrangian(0, 3, P)).toBeCloseTo(T, 12);
+  });
+
+  test("mass scales both ℒ and ℋ linearly (default m = 1 kg)", () => {
+    expect(lagrangian(0.8, 1.2, P)).toBeCloseTo(lagrangian(0.8, 1.2, P, 1), 12);
+    expect(hamiltonian(0.8, 1.2, P, 5)).toBeCloseTo(5 * hamiltonian(0.8, 1.2, P, 1), 10);
+  });
+
+  test("ℋ = m × specificEnergy", () => {
+    const e = specificEnergy(0.8, 1.2, P);
+    expect(hamiltonian(0.8, 1.2, P, 2.5)).toBeCloseTo(2.5 * e, 10);
+  });
+
+  test("undamped: ℋ is conserved while ℒ swings between −ℋ and +ℋ", () => {
+    const start = { theta: 1, omega: 0 };
+    const h0 = hamiltonian(start.theta, start.omega, P);
+    const values = [];
+    let s = { ...start };
+    const dt = 1 / 480;
+    for (let t = 0; t < smallAnglePeriod(P.length, P.gravity); t += dt) {
+      s = rk4Step(s, dt, { ...P, damping: 0 });
+      values.push(lagrangian(s.theta, s.omega, P));
+      expect(hamiltonian(s.theta, s.omega, P)).toBeCloseTo(h0, 5);
+    }
+    expect(Math.max(...values)).toBeCloseTo(h0, 3); // bottom, max speed: ℒ = +ℋ
+    expect(Math.min(...values)).toBeCloseTo(-h0, 3); // turning points: ℒ = −ℋ
+  });
+
+  test("damping makes ℋ decay, shrinking the ℒ swing with it", () => {
+    const start = { theta: 1, omega: 0 };
+    const h0 = hamiltonian(start.theta, start.omega, P);
+    const end = simulate(start, 10, 1 / 480, { ...P, damping: 0.1 });
+    expect(hamiltonian(end.theta, end.omega, P)).toBeLessThan(h0 * 0.5);
   });
 });

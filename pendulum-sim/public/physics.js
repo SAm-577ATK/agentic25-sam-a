@@ -104,6 +104,58 @@ export function specificEnergy(theta, omega, params = {}) {
   return kinetic + potential;
 }
 
+function resolveMass(mass) {
+  if (!Number.isFinite(mass) || mass <= 0) {
+    throw new RangeError(`mass must be a positive number, got ${mass}`);
+  }
+  return mass;
+}
+
+function validateOmega(omega) {
+  if (!Number.isFinite(omega)) {
+    throw new RangeError(`omega must be a finite number, got ${omega}`);
+  }
+}
+
+/** Kinetic energy T = ½·m·(Lω)², in joules for mass in kg. */
+export function kineticEnergy(omega, params = {}, mass = 1) {
+  validateOmega(omega);
+  const { length } = resolveParams(params);
+  const m = resolveMass(mass);
+  return 0.5 * m * (length * omega) ** 2;
+}
+
+/**
+ * Potential energy V = m·g·L·(1 − cosθ), zero at the lowest point
+ * (the highest point, θ = π, gives V = 2mgL).
+ */
+export function potentialEnergy(theta, params = {}, mass = 1) {
+  if (!Number.isFinite(theta)) {
+    throw new RangeError(`theta must be a finite number, got ${theta}`);
+  }
+  const { length, gravity } = resolveParams(params);
+  const m = resolveMass(mass);
+  return m * gravity * length * (1 - Math.cos(theta));
+}
+
+/** Lagrangian ℒ = T − V. Oscillates in sign as the bob swings. */
+export function lagrangian(theta, omega, params = {}, mass = 1) {
+  return (
+    kineticEnergy(omega, params, mass) - potentialEnergy(theta, params, mass)
+  );
+}
+
+/**
+ * Hamiltonian ℋ = T + V — the total mechanical energy.
+ * Constant for the undamped pendulum; changes only when something external
+ * acts (dragging, changing L/g, or damping).
+ */
+export function hamiltonian(theta, omega, params = {}, mass = 1) {
+  return (
+    kineticEnergy(omega, params, mass) + potentialEnergy(theta, params, mass)
+  );
+}
+
 /**
  * Bob offset from the pivot, in the same units as `length`.
  * x is to the right, y is DOWN (canvas coordinates), so θ = 0 hangs below the pivot.

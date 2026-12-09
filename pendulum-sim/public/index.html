@@ -9,123 +9,122 @@
   <body>
     <div class="app">
       <header class="header">
-        <div>
-          <p class="eyebrow">Classical mechanics · Runge–Kutta (RK4)</p>
-          <h1>Pendulum Simulation</h1>
-          <p class="subtitle">
-            A simple pendulum integrated with fourth-order Runge–Kutta. Drag the bob to set its
-            angle — flick and release to throw it — and stretch the rod with the length slider.
-          </p>
+        <div class="brand">
+          <h1>Pendulum</h1>
+          <span class="eyebrow">RK4 · 480 Hz</span>
         </div>
-        <div class="header-badges">
-          <span class="header-badge">
-            <span class="dot running" id="statusDot"></span>
-            <span id="statusText">Running</span>
-          </span>
-        </div>
+
+        <nav class="tabs" role="tablist" aria-label="View">
+          <button type="button" role="tab" id="tabSim" class="tab active" aria-selected="true" aria-controls="simView">
+            Pendulum
+          </button>
+          <button type="button" role="tab" id="tabPlots" class="tab" aria-selected="false" aria-controls="plotsView">
+            Lagrangian &amp; Hamiltonian
+          </button>
+        </nav>
+
+        <span class="header-badge">
+          <span class="dot running" id="statusDot"></span>
+          <span id="statusText">Running</span>
+        </span>
       </header>
 
-      <main class="grid">
-        <section class="panel stage-panel">
-          <div class="panel-header">
-            <div>
-              <h2>Pendulum</h2>
-              <p class="panel-hint inline" id="dragHint">Grab the bob and pull it around. Flick and release to throw it.</p>
-            </div>
-            <div class="meta-item">
-              <span class="meta-label">Sim time</span>
-              <span class="meta-value" id="simTime">0.0 s</span>
-            </div>
+      <!-- Simulator view -->
+      <main id="simView" class="view" role="tabpanel" aria-labelledby="tabSim">
+        <section class="stage-wrap" id="stageWrap">
+          <canvas id="stage" aria-label="Pendulum: drag the bob to move it" role="img"></canvas>
+          <div class="readout-chips">
+            <span class="chip">θ <strong id="thetaValue">0.0°</strong></span>
+            <span class="chip">ω <strong id="omegaValue">0.00 rad/s</strong></span>
+            <span class="chip">t <strong id="simTime">0.0 s</strong></span>
           </div>
-
-          <div class="stage-wrap" id="stageWrap">
-            <canvas id="stage" aria-label="Pendulum: drag the bob to move it" role="img"></canvas>
-            <div class="stage-overlay" id="stageOverlay">Drag the bob · flick and release to throw it</div>
-          </div>
-
-          <div class="stats">
-            <div class="stat">
-              <span class="stat-label">Angle θ</span>
-              <span class="stat-value" id="thetaValue">0.0°</span>
-            </div>
-            <div class="stat">
-              <span class="stat-label">Angular velocity ω</span>
-              <span class="stat-value" id="omegaValue">0.00 rad/s</span>
-            </div>
-            <div class="stat">
-              <span class="stat-label">Period T ≈ 2π√(L/g)</span>
-              <span class="stat-value" id="periodValue">—</span>
-            </div>
-            <div class="stat">
-              <span class="stat-label">Energy / mass</span>
-              <span class="stat-value" id="energyValue">—</span>
-            </div>
-          </div>
+          <div class="stage-overlay" id="stageOverlay">Drag the bob · flick and release to throw it</div>
         </section>
 
-        <aside class="panel controls-panel">
-          <div class="panel-header compact">
-            <h2>Controls</h2>
-          </div>
-
-          <div class="control control-primary">
+        <section class="controls-bar" aria-label="Controls">
+          <div class="control control-length">
             <div class="control-label">
-              <label for="lengthRange">Rod length (L)</label>
+              <label for="lengthRange">Length L</label>
               <span class="control-value" id="lengthValue">1.60 m</span>
             </div>
-            <input type="range" id="lengthRange" min="0.4" max="2.5" step="0.05" value="1.6" />
-            <div class="control-range"><span>0.40 m</span><span>2.50 m</span></div>
-            <p class="control-note">A longer rod swings more slowly: T grows with √L.</p>
+            <input type="range" id="lengthRange" min="0.4" max="2" step="0.05" value="1.6" />
           </div>
 
           <div class="control">
             <div class="control-label">
-              <label for="gravityRange">Gravity (g)</label>
+              <label for="gravityRange">Gravity g</label>
               <span class="control-value" id="gravityValue">9.81 m/s²</span>
             </div>
             <input type="range" id="gravityRange" min="1" max="25" step="0.01" value="9.81" />
-            <div class="control-range"><span>1 · Moon-ish</span><span>25 · Jupiter-ish</span></div>
           </div>
 
           <div class="control">
             <div class="control-label">
-              <label for="dampingRange">Damping (c)</label>
+              <label for="dampingRange">Damping c</label>
               <span class="control-value" id="dampingValue">0.000 s⁻¹</span>
             </div>
             <input type="range" id="dampingRange" min="0" max="0.3" step="0.005" value="0" />
-            <div class="control-range"><span>0 · none</span><span>0.30 · heavy</span></div>
           </div>
 
-          <label class="toggle-row" for="trailToggle">
+          <label class="toggle-inline" for="trailToggle">
             <input type="checkbox" id="trailToggle" checked />
-            <span><strong>Trail</strong> — leave a fading trail behind the bob</span>
+            <span>Trail</span>
           </label>
-
-          <div class="formula" aria-label="Equation of motion">
-            <code>θ″ = −(g/L)·sin θ − c·ω</code>
-            <span>integrated with fixed-step RK4 at 480 Hz</span>
-          </div>
 
           <div class="control-actions">
             <button class="btn btn-primary" id="pauseBtn" type="button">Pause</button>
             <button class="btn" id="resetBtn" type="button">Reset swing</button>
           </div>
-          <p class="small-note">
-            Dragging the bob holds the pendulum in place (your Pause state is preserved) and tracks
-            your hand's angular speed — so a flick on release becomes the pendulum's initial ω.
-            Change the length mid-swing to watch the period and energy respond instantly.
-          </p>
-        </aside>
+        </section>
       </main>
 
-      <footer class="footer">
-        <p>
-          <strong>Numerics note:</strong> the state (θ, ω) is advanced with classic RK4 sub-steps of
-          1/480 s, so the undamped pendulum conserves energy to many decimal places — compare with
-          explicit Euler, which steadily gains energy and spirals outward. The period shown is the
-          small-angle approximation; large swings take measurably longer.
-        </p>
-      </footer>
+      <!-- Lagrangian / Hamiltonian view -->
+      <section id="plotsView" class="view" role="tabpanel" aria-labelledby="tabPlots" hidden>
+        <div class="plots-head">
+          <h2>Energies over time <span class="plots-sub">(m = 1 kg, V = 0 at the bottom · last 20 s)</span></h2>
+          <div class="value-chips">
+            <span class="chip">T <strong id="kineticValue">0.00 J</strong></span>
+            <span class="chip">V <strong id="potentialValue">0.00 J</strong></span>
+            <span class="chip lag">ℒ <strong id="lagrangianValue">0.00 J</strong></span>
+            <span class="chip ham">ℋ <strong id="hamiltonianValue">0.00 J</strong></span>
+          </div>
+        </div>
+
+        <div class="chart-panel">
+          <div class="chart-head">
+            <h3><span class="swatch lag"></span>ℒ(t) — Lagrangian = T − V</h3>
+            <span class="chart-now" id="lagrangianNow">0.00 J</span>
+          </div>
+          <div class="chart-wrap" id="lagrangianWrap">
+            <canvas id="lagrangianChart" aria-label="Lagrangian over time" role="img"></canvas>
+          </div>
+        </div>
+
+        <div class="chart-panel">
+          <div class="chart-head">
+            <h3><span class="swatch ham"></span>ℋ(t) — Hamiltonian = T + V</h3>
+            <span class="chart-now" id="hamiltonianNow">0.00 J</span>
+          </div>
+          <div class="chart-wrap" id="hamiltonianWrap">
+            <canvas id="hamiltonianChart" aria-label="Hamiltonian over time" role="img"></canvas>
+          </div>
+        </div>
+
+        <div class="equation-strip">
+          <div class="eq-box">
+            <code>T = ½mL²ω²</code>
+            <span>kinetic energy</span>
+          </div>
+          <div class="eq-box">
+            <code>V = mgL(1 − cos θ)</code>
+            <span>potential energy, zero at the bottom</span>
+          </div>
+          <div class="eq-box">
+            <code>ℒ = T − V &nbsp;·&nbsp; ℋ = T + V</code>
+            <span>undamped &amp; untouched, ℋ stays constant while ℒ swings between ±ℋ — drag the bob, change L or g, or add damping and watch ℋ move</span>
+          </div>
+        </div>
+      </section>
     </div>
 
     <script type="module" src="/app.js"></script>
