@@ -32,11 +32,12 @@ in the background whichever view you're on.
   pause/reset, and compact θ₁ / ω₁ / time chips overlaid on the stage.
 - **Drag any mass** (they're numbered and colour-coded) with mouse or touch.
   The hand is modelled as a *bounded spring-damper grip* on the grabbed link
-  (critically damped, ~18 rad/s, with a clamped maximum acceleration),
-  applied as a torque through the coupled equations — so while you hold one
-  mass, **every other link keeps simulating under gravity**, and the grabbed
-  bob settles onto the pointer within a degree or so (it trails slightly on
-  fast flicks, like a loose grip; that's deliberate). A hard kinematic pin
+  (near-critically damped, ~38 rad/s, with a clamped maximum acceleration
+  and analytic velocity feedforward from both the pointer velocity and the
+  previous joint's velocity), applied as a torque through the coupled
+  equations — so while you hold one mass, **every other link keeps
+  simulating under gravity**, and the grabbed bob tracks the pointer closely
+  (settling within a fraction of a degree when held still). A hard kinematic pin
   was tried first and removed: pinning a link to a moving pointer forms a
   feedback loop through the upstream joints that pumps energy in and whips
   the chain chaotically. Flick and release to throw the grabbed mass — the

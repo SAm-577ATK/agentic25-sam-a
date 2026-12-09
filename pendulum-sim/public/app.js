@@ -26,12 +26,14 @@ const MAX_SUBSTEPS = 320; // per frame; beyond this, excess time is dropped
 const MAX_FRAME_DT = 0.05; // s — clamp long frames (tab switch) to avoid a spiral of death
 const GRAB_SLACK = 18; // px of extra tolerance around a bob when grabbing
 // The hand is a bounded spring-damper (see handTorque), never a hard pin:
-// stiffness/damping give a critically-damped ~18 rad/s grip, and the
-// acceleration it can apply to the grabbed link is clamped.
-const HAND_WN = 18; // rad/s — grip stiffness frequency
-const HAND_ZETA = 1.0; // grip damping ratio (1 = critical)
-const HAND_MAX_ALPHA = 140; // rad/s² — max acceleration the hand can apply
-const MAX_DRAG_OMEGA = 15; // rad/s — clamp on the estimated hand velocity (feedforward)
+// a stiff (~38 rad/s), near-critically-damped grip so the bob tracks the
+// pointer closely, with the acceleration it can apply clamped for stability.
+// (38 rad/s at a ≥960 Hz RK4 sub-step is far inside the stability region;
+// clamp bounds the energy a hand can inject per unit time.)
+const HAND_WN = 38; // rad/s — grip stiffness frequency
+const HAND_ZETA = 1.15; // grip damping ratio (~1 = critical, slightly over)
+const HAND_MAX_ALPHA = 320; // rad/s² — max acceleration the hand can apply
+const MAX_DRAG_OMEGA = 25; // rad/s — clamp on the analytic hand-velocity feedforward
 const CHART_WINDOW = 20; // s of ℒ/ℋ history shown in the plots view
 const CHART_BUFFER = 25; // s of history kept in memory
 
@@ -253,8 +255,8 @@ let dragging = false;
 let dragIndex = -1;
 let dragPointerId = null;
 let dragPointer = { x: 0, y: 0 };
-let desiredOmega = 0; // smoothed estimate of the hand's angular velocity (feedforward)
-let dragDesiredSamples = []; // [{ t: ms, theta }] — desired angle per frame, for hand-velocity estimation
+let dragPointerVel = { x: 0, y: 0 }; // smoothed pointer velocity, px/s (feedforward)
+let lastPointerTime = 0; // event.timeStamp of the last drag pointermove
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -286,28 +288,22 @@ function setHeldUI(held) {
   stageOverlay.classList.toggle("held", held);
 }
 
-/** Desired angle of the dragged link given the pointer and current joints, or null if the pointer is on the previous joint. */
-function computeDesiredTheta() {
-  const pivot = pivotPoint();
-  const joints = massPixelPositions();
-  const prevJoint = dragIndex === 0 ? pivot : joints[dragIndex - 1];
-  const dxPx = dragPointer.x - prevJoint.x;
-  const dyPx = dragPointer.y - prevJoint.y;
-  if (Math.hypot(dxPx, dyPx) < 6) return null;
-  return unwrapNear(angleFromOffset(dxPx, dyPx), state.thetas[dragIndex]);
-}
-
-/** Hand angular velocity (rad/s) from the recent desired-angle history, or null if not estimable yet. */
-function estimateDragOmega(now = performance.now()) {
-  while (dragDesiredSamples.length > 1 && now - dragDesiredSamples[0].t > 120) {
-    dragDesiredSamples.shift();
+/**
+ * Velocity (px/s) of the joint before the dragged link (the pivot for link 0),
+ * from the physics state: sum of l_i·ω_i·(cos θ_i, −sin θ_i) over upstream
+ * links, converted to pixels. Used for analytic hand-velocity feedforward.
+ */
+function prevJointVelocityPx() {
+  if (dragIndex <= 0) return { x: 0, y: 0 };
+  const scale = pixelsPerMeter();
+  const p = linkParams();
+  let vx = 0;
+  let vy = 0;
+  for (let i = 0; i < dragIndex; i++) {
+    vx += p.lengths[i] * state.omegas[i] * Math.cos(state.thetas[i]);
+    vy -= p.lengths[i] * state.omegas[i] * Math.sin(state.thetas[i]);
   }
-  if (dragDesiredSamples.length < 2) return null;
-  const first = dragDesiredSamples[0];
-  const last = dragDesiredSamples[dragDesiredSamples.length - 1];
-  const elapsed = (last.t - first.t) / 1000;
-  if (elapsed < 0.02) return null;
-  return clamp((last.theta - first.theta) / elapsed, -MAX_DRAG_OMEGA, MAX_DRAG_OMEGA);
+  return { x: vx * scale, y: vy * scale };
 }
 
 function endDragState() {
@@ -316,8 +312,7 @@ function endDragState() {
   dragging = false;
   dragIndex = -1;
   dragPointerId = null;
-  desiredOmega = 0;
-  dragDesiredSamples = [];
+  dragPointerVel = { x: 0, y: 0 };
   canvas.style.cursor = "default";
   setHeldUI(false);
   updateStatus();
@@ -341,8 +336,8 @@ canvas.addEventListener("pointerdown", (event) => {
   dragIndex = idx;
   dragPointerId = event.pointerId;
   dragPointer = point;
-  desiredOmega = state.omegas[idx];
-  dragDesiredSamples = [];
+  dragPointerVel = { x: 0, y: 0 };
+  lastPointerTime = event.timeStamp;
   canvas.style.cursor = "grabbing";
   setHeldUI(true);
   updateStatus();
@@ -351,6 +346,20 @@ canvas.addEventListener("pointerdown", (event) => {
 canvas.addEventListener("pointermove", (event) => {
   const point = pointerPosition(event);
   if (dragging && event.pointerId === dragPointerId) {
+    // Track smoothed pointer velocity (px/s) for analytic feedforward.
+    const dt = (event.timeStamp - lastPointerTime) / 1000;
+    if (dt > 0.002 && dt < 0.25) {
+      const instX = (point.x - dragPointer.x) / dt;
+      const instY = (point.y - dragPointer.y) / dt;
+      dragPointerVel.x += 0.45 * (instX - dragPointerVel.x);
+      dragPointerVel.y += 0.45 * (instY - dragPointerVel.y);
+      const speed = Math.hypot(dragPointerVel.x, dragPointerVel.y);
+      if (speed > 5000) {
+        dragPointerVel.x *= 5000 / speed;
+        dragPointerVel.y *= 5000 / speed;
+      }
+    }
+    lastPointerTime = event.timeStamp;
     dragPointer = point; // consumed by the hand torque each sub-step
   } else if (!dragging && event.pointerType === "mouse") {
     canvas.style.cursor = hitMass(point) >= 0 ? "grab" : "default";
@@ -374,13 +383,32 @@ canvas.addEventListener("pointercancel", endDrag);
  */
 function handTorque() {
   if (!dragging || dragIndex < 0) return null;
-  const desired = computeDesiredTheta();
-  if (desired === null) return null; // pointer on the previous joint: no grip direction
-  const torques = Array(nLinks).fill(0);
+  const pivot = pivotPoint();
+  const joints = massPixelPositions();
+  const prevJoint = dragIndex === 0 ? pivot : joints[dragIndex - 1];
+  const dx = dragPointer.x - prevJoint.x;
+  const dy = dragPointer.y - prevJoint.y;
+  const dist2 = dx * dx + dy * dy;
+  if (dist2 < 36) return null; // pointer on the previous joint: no grip direction
+
+  const desired = unwrapNear(angleFromOffset(dx, dy), state.thetas[dragIndex]);
   const err = desired - state.thetas[dragIndex];
+
+  // Analytic desired angular velocity for feedforward: the rate of change of
+  // atan2(dx, dy) given the pointer's velocity relative to the (moving)
+  // previous joint:  ω_des = (dy·vₓ − dx·v_y) / (dx² + dy²).
+  // This is instant and includes upstream joint motion, unlike a windowed
+  // slope estimate — it is what keeps the bob glued to the pointer while the
+  // rest of the chain swings underneath it.
+  const jointVel = prevJointVelocityPx();
+  const relVx = dragPointerVel.x - jointVel.x;
+  const relVy = dragPointerVel.y - jointVel.y;
+  const desiredOmega = clamp((dy * relVx - dx * relVy) / dist2, -MAX_DRAG_OMEGA, MAX_DRAG_OMEGA);
+
   // PD control toward the desired angle: +stiffness on (desired − θ),
   // −damping on (ω − ω_desired). (Sign matters: inverted, the hand pushes
   // the bob away from the pointer.)
+  const torques = Array(nLinks).fill(0);
   const alphaHand = clamp(
     HAND_WN ** 2 * err - 2 * HAND_ZETA * HAND_WN * (state.omegas[dragIndex] - desiredOmega),
     -HAND_MAX_ALPHA,
@@ -408,11 +436,7 @@ function advanceSimulation(frameDt) {
   let iterations = 0;
   try {
     while (accumulator > 1e-12 && iterations < MAX_SUBSTEPS) {
-      const maxOmega = Math.max(
-        1,
-        ...state.omegas.map((v) => Math.abs(v)),
-        Math.abs(desiredOmega),
-      );
+      const maxOmega = Math.max(1, ...state.omegas.map((v) => Math.abs(v)));
       const bound = clamp(MAX_ANGLE_STEP / maxOmega, MIN_DT, MAX_DT);
       const dt = Math.min(accumulator, bound);
       stepOnce(dt);
@@ -868,13 +892,11 @@ function frame(now) {
   lastTimestamp = now;
 
   if (dragging) {
-    // Per-frame hand-velocity feedforward from the desired-angle history
-    // (smoothed; position agreement comes from the spring torque itself).
-    const desiredNow = computeDesiredTheta();
-    if (desiredNow !== null) {
-      dragDesiredSamples.push({ t: now, theta: desiredNow });
-      const est = estimateDragOmega(now);
-      if (est !== null) desiredOmega += 0.5 * (est - desiredOmega);
+    // Pointer velocity decays when no move events arrive (hand held still),
+    // so the analytic feedforward doesn't chase a stale velocity.
+    if (now - lastPointerTime > 50) {
+      dragPointerVel.x *= 0.82;
+      dragPointerVel.y *= 0.82;
     }
     advanceSimulation(frameDt);
     timeline += frameDt;
