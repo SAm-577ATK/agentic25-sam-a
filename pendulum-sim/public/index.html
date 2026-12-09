@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pendulum Simulation — RK4</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div>
+          <p class="eyebrow">Classical mechanics · Runge–Kutta (RK4)</p>
+          <h1>Pendulum Simulation</h1>
+          <p class="subtitle">
+            A simple pendulum integrated with fourth-order Runge–Kutta. Drag the bob to set its
+            angle — flick and release to throw it — and stretch the rod with the length slider.
+          </p>
+        </div>
+        <div class="header-badges">
+          <span class="header-badge">
+            <span class="dot running" id="statusDot"></span>
+            <span id="statusText">Running</span>
+          </span>
+        </div>
+      </header>
+
+      <main class="grid">
+        <section class="panel stage-panel">
+          <div class="panel-header">
+            <div>
+              <h2>Pendulum</h2>
+              <p class="panel-hint inline" id="dragHint">Grab the bob and pull it around. Flick and release to throw it.</p>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">Sim time</span>
+              <span class="meta-value" id="simTime">0.0 s</span>
+            </div>
+          </div>
+
+          <div class="stage-wrap" id="stageWrap">
+            <canvas id="stage" aria-label="Pendulum: drag the bob to move it" role="img"></canvas>
+            <div class="stage-overlay" id="stageOverlay">Drag the bob · flick and release to throw it</div>
+          </div>
+
+          <div class="stats">
+            <div class="stat">
+              <span class="stat-label">Angle θ</span>
+              <span class="stat-value" id="thetaValue">0.0°</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Angular velocity ω</span>
+              <span class="stat-value" id="omegaValue">0.00 rad/s</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Period T ≈ 2π√(L/g)</span>
+              <span class="stat-value" id="periodValue">—</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Energy / mass</span>
+              <span class="stat-value" id="energyValue">—</span>
+            </div>
+          </div>
+        </section>
+
+        <aside class="panel controls-panel">
+          <div class="panel-header compact">
+            <h2>Controls</h2>
+          </div>
+
+          <div class="control control-primary">
+            <div class="control-label">
+              <label for="lengthRange">Rod length (L)</label>
+              <span class="control-value" id="lengthValue">1.60 m</span>
+            </div>
+            <input type="range" id="lengthRange" min="0.4" max="2.5" step="0.05" value="1.6" />
+            <div class="control-range"><span>0.40 m</span><span>2.50 m</span></div>
+            <p class="control-note">A longer rod swings more slowly: T grows with √L.</p>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="gravityRange">Gravity (g)</label>
+              <span class="control-value" id="gravityValue">9.81 m/s²</span>
+            </div>
+            <input type="range" id="gravityRange" min="1" max="25" step="0.01" value="9.81" />
+            <div class="control-range"><span>1 · Moon-ish</span><span>25 · Jupiter-ish</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-label">
+              <label for="dampingRange">Damping (c)</label>
+              <span class="control-value" id="dampingValue">0.000 s⁻¹</span>
+            </div>
+            <input type="range" id="dampingRange" min="0" max="0.3" step="0.005" value="0" />
+            <div class="control-range"><span>0 · none</span><span>0.30 · heavy</span></div>
+          </div>
+
+          <label class="toggle-row" for="trailToggle">
+            <input type="checkbox" id="trailToggle" checked />
+            <span><strong>Trail</strong> — leave a fading trail behind the bob</span>
+          </label>
+
+          <div class="formula" aria-label="Equation of motion">
+            <code>θ″ = −(g/L)·sin θ − c·ω</code>
+            <span>integrated with fixed-step RK4 at 480 Hz</span>
+          </div>
+
+          <div class="control-actions">
+            <button class="btn btn-primary" id="pauseBtn" type="button">Pause</button>
+            <button class="btn" id="resetBtn" type="button">Reset swing</button>
+          </div>
+          <p class="small-note">
+            Dragging the bob holds the pendulum in place (your Pause state is preserved) and tracks
+            your hand's angular speed — so a flick on release becomes the pendulum's initial ω.
+            Change the length mid-swing to watch the period and energy respond instantly.
+          </p>
+        </aside>
+      </main>
+
+      <footer class="footer">
+        <p>
+          <strong>Numerics note:</strong> the state (θ, ω) is advanced with classic RK4 sub-steps of
+          1/480 s, so the undamped pendulum conserves energy to many decimal places — compare with
+          explicit Euler, which steadily gains energy and spirals outward. The period shown is the
+          small-angle approximation; large swings take measurably longer.
+        </p>
+      </footer>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
