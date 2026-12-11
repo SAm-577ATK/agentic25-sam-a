@@ -10,7 +10,7 @@
 import {
   FOOT_SPOT, HEAD_SPOT,
   createBalls, stepBalls, allStopped, canPlaceCue, findFreeSpot,
-  shotSpeedForPower, strikeCueBall, ballGroup,
+  shotSpeedForPower, strikeCueBall, chooseAutoSpin, ballGroup,
 } from "./game/physics.js";
 import { evaluateShot, FOUL_TEXT, WIN_TEXT } from "./game/rules.js";
 
@@ -91,6 +91,16 @@ function publicState(room) {
       active: b.active,
     })),
   };
+}
+
+// Balls the shooter may legally hit first (mirrors the client's helper) —
+// fed to the auto-spin scorer as position-play targets.
+function legalTargetIds(room, slot) {
+  const active = room.balls.filter((b) => b.active && b.id !== 0);
+  const group = room.groups[slot];
+  if (!group) return active.filter((b) => b.id !== 8 || room.shotCount === 0).map((b) => b.id);
+  if (remainingFor(room, slot) === 0) return active.filter((b) => b.id === 8).map((b) => b.id);
+  return active.filter((b) => ballGroup(b.id) === group).map((b) => b.id);
 }
 
 function sendState(room, fx = []) {
@@ -320,15 +330,16 @@ function handleShoot(conn, msg) {
 
   const angle = Number(msg.angle);
   const power = clamp(Number(msg.power ?? 0.5), 0.03, 1);
-  const spinX = clamp(Number(msg.spinX ?? 0), -1, 1);
-  const spinY = clamp(Number(msg.spinY ?? 0), -1, 1);
   if (!Number.isFinite(angle)) return notice(conn, "Bad shot angle.");
 
   const cue = room.balls.find((b) => b.id === 0);
   if (!cue.active) return notice(conn, "Cue ball is off the table.");
 
+  // Spin is never chosen by the player: the server picks the strike point
+  // whose rollout leaves the cue ball best placed for the next shot.
   const speed = shotSpeedForPower(power);
-  const strike = strikeCueBall(cue, angle, speed, spinX, spinY);
+  const auto = chooseAutoSpin(room.balls, angle, power, legalTargetIds(room, conn.slot));
+  const strike = strikeCueBall(cue, angle, speed, auto.spinX, auto.spinY);
 
   room._remainingBefore = [remainingFor(room, 0) ?? 99, remainingFor(room, 1) ?? 99];
   room.shot = {
@@ -484,6 +495,10 @@ const server = Bun.serve({
             slot: conn.slot,
             angle,
             power: clamp(Number(msg.power ?? 0), 0, 1),
+            // Shooter's predicted auto-spin (advisory, for spectator guides;
+            // the authoritative choice is recomputed at shoot time).
+            spinX: clamp(Number(msg.spinX ?? 0), -1, 1),
+            spinY: clamp(Number(msg.spinY ?? 0), -1, 1),
           });
           break;
         }

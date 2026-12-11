@@ -145,8 +145,8 @@ main { position: relative; z-index: 1; padding: 0 10px 10px; }
   position: relative;
   /* Fill the screen: as wide as possible without exceeding the space left
      between the slim top bar and the slim controls bar. */
-  width: min(100%, calc((100vh - 175px) * 1.85185));
-  width: min(100%, calc((100dvh - 175px) * 1.85185));
+  width: min(100%, calc((100vh - 118px) * 1.85185));
+  width: min(100%, calc((100dvh - 118px) * 1.85185));
 }
 #table {
   width: 100%; height: auto; display: block; border-radius: 22px;
@@ -178,45 +178,9 @@ main { position: relative; z-index: 1; padding: 0 10px 10px; }
 }
 .waiting-card strong { letter-spacing: 2px; }
 
-/* ---------- slim controls bar ---------- */
-.controls {
-  display: flex; align-items: center; gap: 10px;
-  width: min(100%, 720px); margin: 0 auto;
-  background: rgba(255,255,255,.88); border: 2px solid var(--ink); border-radius: 999px;
-  padding: 6px 14px; box-shadow: 3px 3px 0 var(--ink);
-}
-.spin-pad {
-  position: relative; width: 40px; height: 40px; border-radius: 50%; flex: none;
-  border: 2px solid var(--ink); cursor: pointer; touch-action: none;
-  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #f3efff 45%, #d9d2ff 100%);
-}
-.spin-pad::before, .spin-pad::after { content: ""; position: absolute; background: rgba(43,36,64,.2); }
-.spin-pad::before { left: 50%; top: 4px; bottom: 4px; width: 1.5px; transform: translateX(-50%); }
-.spin-pad::after { top: 50%; left: 4px; right: 4px; height: 1.5px; transform: translateY(-50%); }
-.spin-dot {
-  position: absolute; width: 11px; height: 11px; border-radius: 50%; z-index: 1; pointer-events: none;
-  background: radial-gradient(circle at 35% 30%, #ffb3cd, var(--pink-dark) 70%);
-  border: 1.5px solid var(--ink); transform: translate(-50%,-50%); left: 50%; top: 50%;
-}
-.danger-ring {
-  position: absolute; inset: 14%; border-radius: 50%; pointer-events: none;
-  border: 2px dashed rgba(231, 62, 115, .65);
-}
-.spin-pad.danger { box-shadow: 0 0 0 3px rgba(231, 62, 115, .55); }
-#powerSlider { flex: 1; min-width: 60px; accent-color: var(--pink); height: 24px; cursor: pointer; }
-.shoot-btn {
-  font-family: "Baloo 2", cursive; font-weight: 800; font-size: 16px; color: #fff;
-  background: linear-gradient(135deg, var(--pink), #ff8fb5);
-  border: 2px solid var(--ink); border-radius: 999px; padding: 7px 22px;
-  box-shadow: 3px 3px 0 var(--ink); cursor: pointer; flex: none;
-}
-.shoot-btn:hover:not(:disabled) { filter: brightness(1.06); }
-.shoot-btn:active:not(:disabled) { transform: translate(2px,2px); box-shadow: 1px 1px 0 var(--ink); }
-.shoot-btn:disabled { opacity: .4; cursor: not-allowed; }
-
 /* ---------- chat: docked on the right side of the screen ---------- */
 .chat-drawer {
-  position: fixed; right: 10px; top: 100px; bottom: 78px; z-index: 40;
+  position: fixed; right: 10px; top: 100px; bottom: 12px; z-index: 40;
   width: 300px; padding: 12px; display: flex; flex-direction: column; gap: 9px;
 }
 /* On wide screens the stage leaves room for the docked chat (body.chat-open). */
@@ -262,7 +226,7 @@ main { position: relative; z-index: 1; padding: 0 10px 10px; }
 /* Small screens: chat becomes a bottom sheet overlay (toggle via 💬). */
 @media (max-width: 1023px) {
   .chat-drawer {
-    left: 10px; right: 10px; width: auto; top: auto; bottom: 76px;
+    left: 10px; right: 10px; width: auto; top: auto; bottom: 12px;
     max-height: 44dvh;
   }
 }
@@ -270,9 +234,6 @@ main { position: relative; z-index: 1; padding: 0 10px 10px; }
 @media (max-width: 640px) {
   .announce { font-size: 13px; padding: 4px 10px; }
   .chip { font-size: 12px; padding: 3px 10px; }
-  .controls { gap: 7px; padding: 5px 9px; }
-  .spin-pad { width: 34px; height: 34px; }
-  .shoot-btn { padding: 6px 16px; font-size: 14px; }
   .lobby { margin-top: 2vh; padding: 18px; }
   .join-row { flex-wrap: wrap; }
   .join-row .code-input { flex: 1 1 100%; }

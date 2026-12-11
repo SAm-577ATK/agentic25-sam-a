@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   TABLE, BALL_R, createBalls, stepBalls, allStopped, canPlaceCue, makeBall, strikeCueBall,
+  simulateShot, chooseAutoSpin,
 } from "../game/physics.js";
 
 const HEAD_SPOT_FREE = { x: 150, y: 140 };
@@ -137,6 +138,66 @@ describe("rails and pockets", () => {
       expect(b.vx).toBe(0);
       expect(b.vy).toBe(0);
     }
+  });
+});
+
+describe("break consistency", () => {
+  test("a full-power break never gains energy, spreads the rack, and stays overlap-free", () => {
+    const balls = createBalls();
+    const start = new Map(balls.map((b) => [b.id, { x: b.x, y: b.y }]));
+    const cue = balls[0];
+    const info = strikeCueBall(cue, 0, 1600, 0, 0);
+    let maxSpeedSeen = 0;
+    for (let i = 0; i < 180; i++) {
+      stepBalls(balls, 1 / 60, []);
+      for (const b of balls) {
+        if (b.active) maxSpeedSeen = Math.max(maxSpeedSeen, Math.hypot(b.vx, b.vy));
+      }
+    }
+    // No energy injection: nothing ever exceeds the struck pace by >3%.
+    expect(maxSpeedSeen).toBeLessThanOrEqual(info.speed * 1.03);
+    // The rack actually explodes: most balls have travelled far from home.
+    const displaced = balls.filter((b) => b.id !== 0 && b.active
+      && Math.hypot(b.x - start.get(b.id).x, b.y - start.get(b.id).y) > 55).length;
+    expect(displaced).toBeGreaterThanOrEqual(9);
+    // Solver leaves no deep overlaps behind.
+    const actives = balls.filter((b) => b.active);
+    for (let i = 0; i < actives.length; i++) {
+      for (let j = i + 1; j < actives.length; j++) {
+        const d = Math.hypot(actives[i].x - actives[j].x, actives[i].y - actives[j].y);
+        expect(d).toBeGreaterThanOrEqual(BALL_R * 2 - 1.1);
+      }
+    }
+  });
+
+  test("identical breaks are perfectly repeatable", () => {
+    const runBreak = () => {
+      const balls = createBalls();
+      strikeCueBall(balls[0], 0.03, 1500, 0.2, -0.3);
+      run(balls, 3);
+      return balls.map((b) => `${b.id}:${b.x.toFixed(3)},${b.y.toFixed(3)},${b.active ? 1 : 0}`).join("|");
+    };
+    expect(runBreak()).toBe(runBreak());
+  });
+});
+
+describe("rollout & auto-spin", () => {
+  test("simulateShot finds the first hit and the draw-back path", () => {
+    const balls = [makeBall(0, 200, 270), makeBall(1, 400, 270)];
+    const r = simulateShot(balls, 0, 0.5, 0, -0.85);
+    expect(r.firstHit?.id).toBe(1);
+    expect(r.postPath.length).toBeGreaterThan(2);
+    // Draw: cue ball ends up behind the ghost-ball contact point.
+    expect(r.cueEnd.x).toBeLessThan(r.firstHit.ghost.x);
+  });
+
+  test("chooseAutoSpin is deterministic and returns a sane strike point", () => {
+    const balls = [makeBall(0, 300, 270), makeBall(1, 520, 270), makeBall(2, 320, 110)];
+    const a = chooseAutoSpin(balls, 0, 0.5, [1, 2]);
+    const b = chooseAutoSpin(balls, 0, 0.5, [1, 2]);
+    expect(a).toEqual(b);
+    expect(Math.hypot(a.spinX, a.spinY)).toBeLessThanOrEqual(1);
+    expect(Number.isFinite(a.score)).toBe(true);
   });
 });
 

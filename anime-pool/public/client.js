@@ -1,6 +1,6 @@
 import {
   TABLE, BALL_R, POCKETS, BALL_COLORS, ballGroup,
-  canPlaceCue, HEAD_SPOT, makeBall, stepBalls, strikeCueBall, shotSpeedForPower, allStopped,
+  canPlaceCue, HEAD_SPOT, simulateShot, chooseAutoSpin,
 } from "/physics.js";
 
 const $ = (id) => document.getElementById(id);
@@ -181,8 +181,16 @@ let chargeStart = 0;
 let chargePower = 0;
 let lastAimSent = 0;
 let lastAimAngleSent = null;
-let remoteAim = null; // {slot, angle, power, at}
-const spin = { x: 0, y: 0 };
+let remoteAim = null; // {slot, angle, power, spinX, spinY, at}
+// Spin is never chosen by the player: autoSpin is the strike point the
+// auto-spin scorer picked for this aim (the server recomputes the same
+// choice authoritatively at shoot time).
+const autoSpin = { x: 0, y: 0 };
+let manualPower = 0.5; // preview power when not charging (↑/↓ adjusts)
+let autoSpinTimer = null;
+let touchChargeTimer = null;
+let downPos = null;
+let lastClientX = null;
 
 function isMyTurnAiming() {
   return roomState && myRole === "player" && roomState.phase === "aiming" && roomState.turnSlot === mySlot;
@@ -215,7 +223,6 @@ function aimFromPointer(cue, pos) {
 
 function updateCharge() {
   chargePower = clamp((performance.now() - chargeStart) / CHARGE_MS, 0, 1);
-  $("powerSlider").value = Math.round(chargePower * 100);
 }
 
 function sendAim(force = false) {
@@ -226,16 +233,18 @@ function sendAim(force = false) {
   if (!force && lastAimAngleSent !== null && Math.abs(aimAngle - lastAimAngleSent) < 0.002 && !charging) return;
   lastAimSent = now;
   lastAimAngleSent = aimAngle;
-  send({ type: "aim", angle: aimAngle, power });
+  send({ type: "aim", angle: aimAngle, power, spinX: autoSpin.x, spinY: autoSpin.y });
 }
 
 function origPower() {
-  return Number($("powerSlider").value) / 100;
+  return manualPower;
 }
 
 function doShoot(power) {
   const p = clamp(power, 0.03, 1);
-  send({ type: "shoot", angle: aimAngle, power: p, spinX: spin.x, spinY: spin.y });
+  // spinX/spinY are advisory only — the server recomputes the auto-spin
+  // strike point from the table state, angle and power.
+  send({ type: "shoot", angle: aimAngle, power: p, spinX: autoSpin.x, spinY: autoSpin.y });
   chargePower = 0;
 }
 
@@ -252,16 +261,26 @@ canvas.addEventListener("pointermove", (ev) => {
   mouse = { ...pos, inside: true };
   if (!roomState || !isMyTurnAiming() || roomState.ballInHand) return;
 
+  // Moving far enough on a touch press cancels the pending charge: that
+  // gesture is aiming, not loading up.
+  if (touchChargeTimer && downPos && Math.hypot(pos.x - downPos.x, pos.y - downPos.y) > 14) {
+    clearTimeout(touchChargeTimer);
+    touchChargeTimer = null;
+  }
+
   if (charging) {
     // While holding to charge, sideways drag rotates the aim precisely in
     // proportion to pixels moved (Shift = extra fine). The cursor's absolute
     // position no longer fights the aim, so the cue stays exactly placed.
     const sens = ev.shiftKey ? 0.00012 : 0.00085;
-    aimAngle += (ev.movementX || 0) * sens;
+    const dx = lastClientX !== null ? ev.clientX - lastClientX : 0;
+    aimAngle += dx * sens;
+    lastClientX = ev.clientX;
     updateCharge();
     sendAim();
     return;
   }
+  lastClientX = ev.clientX;
 
   // Free move: aim follows the pointer direction, smoothed and with a
   // deadzone around the cue ball so tiny wobbles don't swing the cue.
@@ -271,6 +290,7 @@ canvas.addEventListener("pointermove", (ev) => {
   if (raw !== null) {
     aimAngle = lerpAngle(aimAngle, raw, ev.shiftKey ? 0.08 : 0.45);
     sendAim();
+    scheduleAutoSpin();
   }
 });
 
@@ -280,6 +300,7 @@ canvas.addEventListener("wheel", (ev) => {
   ev.preventDefault();
   aimAngle += Math.sign(ev.deltaY) * (ev.shiftKey ? 0.00012 : 0.0008);
   sendAim();
+  scheduleAutoSpin();
 }, { passive: false });
 canvas.addEventListener("pointerleave", () => { mouse.inside = false; });
 
@@ -300,10 +321,25 @@ canvas.addEventListener("pointerdown", (ev) => {
   }
 
   const cue = currentCue();
+  lastClientX = ev.clientX;
+  downPos = pos;
   if (cue && isMyTurnAiming() && !roomState.ballInHand) {
     const raw = aimFromPointer(cue, pos);
     if (raw !== null) aimAngle = raw;
-    if (raw !== null && ev.pointerType !== "touch") {
+    if (raw !== null && ev.pointerType === "touch") {
+      // Touch: press-and-hold (without dragging) loads the shot up, just
+      // like holding the mouse button. A quick tap or drag just aims.
+      clearTimeout(touchChargeTimer);
+      touchChargeTimer = setTimeout(() => {
+        touchChargeTimer = null;
+        if (isMyTurnAiming() && !roomState.ballInHand) {
+          charging = true;
+          chargeStart = performance.now();
+          chargePower = 0;
+          lastClientX = null;
+        }
+      }, 200);
+    } else if (raw !== null) {
       charging = true;
       chargeStart = performance.now();
       chargePower = 0;
@@ -314,6 +350,8 @@ canvas.addEventListener("pointerdown", (ev) => {
 });
 
 canvas.addEventListener("pointerup", (ev) => {
+  clearTimeout(touchChargeTimer);
+  touchChargeTimer = null;
   if (charging) {
     charging = false;
     const elapsed = performance.now() - chargeStart;
@@ -324,47 +362,45 @@ canvas.addEventListener("pointerup", (ev) => {
     chargePower = 0;
   }
 });
-canvas.addEventListener("pointercancel", () => { charging = false; chargePower = 0; });
-
-$("shootBtn").addEventListener("click", () => {
-  ensureAudio();
-  if (isMyTurnAiming() && !roomState.ballInHand) doShoot(origPower());
-});
-
-$("powerSlider").addEventListener("input", () => {
-  sendAim();
+canvas.addEventListener("pointercancel", () => {
+  clearTimeout(touchChargeTimer);
+  touchChargeTimer = null;
+  charging = false;
+  chargePower = 0;
 });
 
 function nudgeAim(delta) {
   aimAngle += delta;
   sendAim();
+  scheduleAutoSpin();
 }
 
-// Hold-to-trim buttons: a slow, repeatable rotation for pixel-perfect aim.
-function bindHold(id, delta) {
-  const el = $(id);
-  let timer = null;
-  const start = (ev) => {
-    ev.preventDefault();
-    nudgeAim(delta);
-    clearInterval(timer);
-    timer = setInterval(() => nudgeAim(delta), 30);
-  };
-  const stop = () => { clearInterval(timer); timer = null; };
-  el.addEventListener("pointerdown", start);
-  for (const type of ["pointerup", "pointerleave", "pointercancel"]) el.addEventListener(type, stop);
+// The player never picks spin: once the aim settles, score candidate strike
+// points by rollout and use the best (the server recomputes the identical
+// choice when the shot is taken).
+function scheduleAutoSpin() {
+  if (!isMyTurnAiming() || roomState.ballInHand) return;
+  clearTimeout(autoSpinTimer);
+  autoSpinTimer = setTimeout(refreshAutoSpin, 160);
 }
-bindHold("aimLeft", -0.0009);
-bindHold("aimRight", 0.0009);
+
+function refreshAutoSpin() {
+  if (!isMyTurnAiming() || roomState.ballInHand) return;
+  const targets = legalTargets(roomState, roomState.balls).map((b) => b.id);
+  const res = chooseAutoSpin(roomState.balls, aimAngle, charging ? chargePower : manualPower, targets);
+  autoSpin.x = res.spinX;
+  autoSpin.y = res.spinY;
+  sendAim(true);
+}
 
 document.addEventListener("keydown", (ev) => {
   const tag = document.activeElement?.tagName;
-  if (tag === "INPUT" && document.activeElement.id !== "powerSlider") return;
+  if (tag === "INPUT") return;
   if (!roomState) return;
   if (ev.code === "ArrowLeft") { nudgeAim(ev.shiftKey ? -0.00012 : -0.0007); ev.preventDefault(); }
   else if (ev.code === "ArrowRight") { nudgeAim(ev.shiftKey ? 0.00012 : 0.0007); ev.preventDefault(); }
-  else if (ev.code === "ArrowUp") { $("powerSlider").value = clamp(origPower() * 100 + 4, 3, 100); ev.preventDefault(); }
-  else if (ev.code === "ArrowDown") { $("powerSlider").value = clamp(origPower() * 100 - 4, 3, 100); ev.preventDefault(); }
+  else if (ev.code === "ArrowUp") { manualPower = clamp(manualPower + 0.05, 0.03, 1); scheduleAutoSpin(); ev.preventDefault(); }
+  else if (ev.code === "ArrowDown") { manualPower = clamp(manualPower - 0.05, 0.03, 1); scheduleAutoSpin(); ev.preventDefault(); }
   else if (ev.code === "Space" && !ev.repeat && isMyTurnAiming() && !roomState.ballInHand) {
     charging = true;
     chargeStart = performance.now();
@@ -386,32 +422,6 @@ setInterval(() => {
   updateCharge();
   sendAim();
 }, 50);
-
-// ---------- spin pad ----------
-const spinPad = $("spinPad");
-const spinDot = $("spinDot");
-function setSpinFromEvent(ev) {
-  const rect = spinPad.getBoundingClientRect();
-  let dx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-  let dy = ((ev.clientY - rect.top) / rect.height) * 2 - 1;
-  const len = Math.hypot(dx, dy);
-  if (len > 1) { dx /= len; dy /= len; }
-  spin.x = Math.round(dx * 100) / 100;
-  spin.y = Math.round(-dy * 100) / 100; // up on the pad = follow (top spin)
-  spinDot.style.left = `${50 + spin.x * 38}%`;
-  spinDot.style.top = `${50 - spin.y * 38}%`;
-  // Near the rim the strike is strained: pace leaks and the ball squirts.
-  spinPad.classList.toggle("danger", Math.hypot(spin.x, spin.y) > 0.95);
-}
-let spinDragging = false;
-spinPad.addEventListener("pointerdown", (ev) => { spinDragging = true; try { spinPad.setPointerCapture(ev.pointerId); } catch { /* synthetic pointers */ } setSpinFromEvent(ev); });
-spinPad.addEventListener("pointermove", (ev) => { if (spinDragging) setSpinFromEvent(ev); });
-spinPad.addEventListener("pointerup", () => { spinDragging = false; });
-spinPad.addEventListener("dblclick", () => {
-  spin.x = 0; spin.y = 0;
-  spinDot.style.left = "50%"; spinDot.style.top = "50%";
-  spinPad.classList.remove("danger");
-});
 
 // ---------- lobby ----------
 function savedName() {
@@ -513,8 +523,6 @@ function updateHud(state) {
     announce.textContent = "";
   }
 
-  const canShoot = isMyTurnAiming() && !state.ballInHand;
-  $("shootBtn").disabled = !canShoot;
   $("rematchBtn").disabled = myRole !== "player";
 
   // Two small chips floating on the table corners: who, what group, how many left.
@@ -565,16 +573,20 @@ function handleMessage(msg) {
       break;
     }
     case "state": {
+      const wasBallInHand = roomState?.ballInHand;
       roomState = msg.state;
       pushSnapshot(msg.state);
       if (msg.fx?.length) playFx(msg.fx);
       // default aim at the nearest legal-ish target when a fresh turn begins
-      if (msg.state.phase === "aiming" && lastPhase !== "aiming") {
+      if (msg.state.phase === "aiming" && (lastPhase !== "aiming" || wasBallInHand)) {
         remoteAim = null; // stale aim from a previous turn must not linger
+        autoSpin.x = 0;
+        autoSpin.y = 0;
         const cue = cueBallFrom(msg.state.balls);
         const target = msg.state.balls.find((b) => b.active && b.id !== 0 && b.id !== 8) || msg.state.balls.find((b) => b.active && b.id === 8);
         if (cue && cue.active && target) aimAngle = Math.atan2(target.y - cue.y, target.x - cue.x);
         lastAimAngleSent = null;
+        scheduleAutoSpin();
       }
       if (msg.state.phase === "over" && lastPhase !== "over") {
         blip(659, 659, 0.14, 0.15, "sine", 0);
@@ -913,16 +925,11 @@ function drawBall(b) {
 }
 
 /**
- * Shot prediction by rollout: clone the table, strike the cue ball with the
- * exact server strike calculation, and step the real physics forward.
- * Because it uses the same simulation as the server, the guide accounts for
- * sliding/grip, draw & follow after contact, cushion rebounds on the way,
- * miscue squirt at extreme strike points — everything. Results are cached
- * per (positions, angle, power, spin) so a steady aim costs nothing.
+ * Shot prediction by rollout, using the shared simulateShot from the
+ * physics module — literally the server's simulation, so the guide
+ * accounts for sliding/grip, draw & follow, cushions and auto-spin.
+ * Cached per (positions, angle, power, spin) so a steady aim is free.
  */
-const ROLLOUT_DT = 1 / 120;
-const ROLLOUT_MAX_STEPS = 220; // ~1.8 s of simulation
-const ROLLOUT_POST_STEPS = 70; // ~0.6 s of cue-ball path after first contact
 let rolloutCache = { key: null, result: null };
 
 function predictShot(angle, power, spinX, spinY, balls) {
@@ -931,53 +938,7 @@ function predictShot(angle, power, spinX, spinY, balls) {
     balls.filter((b) => b.active).map((b) => `${b.id}:${b.x.toFixed(0)},${b.y.toFixed(0)}`).join(";"),
   ].join("|");
   if (rolloutCache.key === key) return rolloutCache.result;
-
-  const sim = balls.filter((b) => b.active).map((b) => makeBall(b.id, b.x, b.y));
-  const simCue = sim.find((b) => b.id === 0);
-  if (!simCue) return { prePath: [], postPath: null, firstHit: null };
-  strikeCueBall(simCue, angle, shotSpeedForPower(power), spinX, spinY);
-
-  const prePath = [{ x: simCue.x, y: simCue.y }];
-  let postPath = null;
-  let firstHit = null;
-  let hitStep = -1;
-
-  for (let step = 0; step < ROLLOUT_MAX_STEPS; step++) {
-    const events = [];
-    stepBalls(sim, ROLLOUT_DT, events);
-
-    if (!firstHit) {
-      const hitEvent = events.find((e) => e.type === "ballhit" && (e.a === 0 || e.b === 0));
-      if (hitEvent) {
-        const oid = hitEvent.a === 0 ? hitEvent.b : hitEvent.a;
-        const ob = sim.find((b) => b.id === oid);
-        const osp = Math.hypot(ob.vx, ob.vy);
-        firstHit = {
-          id: oid,
-          ghost: { x: simCue.x, y: simCue.y },
-          objDir: osp > 0 ? { x: ob.vx / osp, y: ob.vy / osp } : { x: Math.cos(angle), y: Math.sin(angle) },
-          objSpeed: osp,
-        };
-        hitStep = step;
-        postPath = [{ x: simCue.x, y: simCue.y }];
-        prePath.push({ x: simCue.x, y: simCue.y });
-      }
-    }
-
-    (firstHit ? postPath : prePath).push({ x: simCue.x, y: simCue.y });
-
-    if (!simCue.active) break; // cue ball pocketed
-    if (firstHit) {
-      const secondContact = step > hitStep
-        && events.some((e) => e.type === "ballhit" && (e.a === 0 || e.b === 0));
-      if (secondContact) break;
-      if (events.some((e) => e.type === "rail" && e.id === 0)) break;
-      if (step - hitStep > ROLLOUT_POST_STEPS) break;
-    }
-    if (allStopped(sim)) break;
-  }
-
-  const result = { prePath, postPath, firstHit };
+  const result = simulateShot(balls, angle, power, spinX, spinY);
   rolloutCache = { key, result };
   return result;
 }
@@ -1029,6 +990,52 @@ function aimGuide(cue, angle, balls, power, spinX, spinY) {
     // Post-contact cue path: bends back on draw, chases on follow.
     strokePath(r.postPath, "#ff8fb5", 3, [6, 5]);
   }
+}
+
+/** Load-up feedback drawn on the cloth (there is no power bar any more):
+ *  an arc around the cue ball that fills as charge builds, warming in colour. */
+function drawChargeArc(cue) {
+  if (!charging) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cue.x, cue.y, BALL_R + 9, -Math.PI / 2, -Math.PI / 2 + chargePower * Math.PI * 2);
+  ctx.strokeStyle = chargePower > 0.66 ? "#ff5d8f" : chargePower > 0.33 ? "#ffb020" : "#2ee6a8";
+  ctx.lineWidth = 4;
+  ctx.lineCap = "round";
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Tiny on-cloth cue-ball icon showing the auto-chosen strike point. */
+function drawAutoSpinIndicator(spinX, spinY) {
+  const cx = TABLE.left + 50;
+  const cy = TABLE.bottom - 50;
+  const r = 17;
+  ctx.save();
+  ctx.globalAlpha = 0.92;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255,255,255,.9)";
+  ctx.fill();
+  ctx.strokeStyle = "#2b2440";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.8, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(231,62,115,.45)";
+  ctx.setLineDash([3, 3]);
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.arc(cx + spinX * r * 0.8, cy - spinY * r * 0.8, 4, 0, Math.PI * 2);
+  ctx.fillStyle = "#e63e73";
+  ctx.fill();
+  ctx.font = `800 8px "Baloo 2", sans-serif`;
+  ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(43,36,64,.8)";
+  ctx.fillText("AUTO", cx, cy - r - 5);
+  ctx.restore();
 }
 
 function drawCue(cue, angle, power, sideOffset = 0) {
@@ -1121,10 +1128,14 @@ function draw() {
   const showAngle = myAim ? aimAngle : remote ? remoteAim.angle : null;
   const showPower = myAim ? (charging ? chargePower : origPower()) : remote ? remoteAim.power : 0;
 
+  // Strike point in play: ours is auto-chosen locally (server recomputes
+  // the identical choice); the opponent's arrives with their aim broadcast.
+  const guideSpin = myAim
+    ? autoSpin
+    : remote ? { x: remoteAim.spinX || 0, y: remoteAim.spinY || 0 } : { x: 0, y: 0 };
+
   if (showAngle !== null && cue) {
-    // Our own spin prediction; opponents' spin isn't broadcast, so show the
-    // stun path for remote aim.
-    aimGuide(cue, showAngle, balls, showPower, myAim ? spin.x : 0, myAim ? spin.y : 0);
+    aimGuide(cue, showAngle, balls, showPower, guideSpin.x, guideSpin.y);
   }
 
   for (const b of balls) {
@@ -1150,7 +1161,9 @@ function draw() {
   }
 
   if (showAngle !== null && cue) {
-    drawCue(cue, showAngle, showPower, myAim ? spin.x * BALL_R * 0.78 : 0);
+    if (myAim) drawChargeArc(cue);
+    drawAutoSpinIndicator(guideSpin.x, guideSpin.y);
+    drawCue(cue, showAngle, showPower, guideSpin.x * BALL_R * 0.78);
   }
 
   canvas.classList.toggle("placing", Boolean(isMyTurnAiming() && state.ballInHand));

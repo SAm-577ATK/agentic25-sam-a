@@ -22,14 +22,18 @@ everyone else who opens the room spectates live.
   little ◀ ▶ buttons). `↑` `↓` adjusts power, holding `Space` charges a shot.
   The cue, guide and ghost ball are drawn from the server's exact ball
   positions while aiming, so what you see is where the shot goes.
-- The little **spin dial** (bottom bar, double-click to reset) is the actual
-  strike point on the cue ball. Spin is calculated from torque at that
-  point (see below), so draw/follow strength naturally depends on the
-  distance to the object ball. Strikes near the red danger ring are
-  "strained" — they leak pace and squirt sideways; truly extreme strikes
-  miscue. The cue stick itself shifts sideways to show side-spin strikes.
-  The table fills the screen; chat is docked on the right (with an emote
-  row — emotes float over the table by the sender's corner).
+- **You never choose spin.** Once your aim settles, an auto-spin scorer
+  tries nine candidate strike points, rolls each one out to a full stop,
+  and picks the strike whose cue-ball finishing position is best for the
+  next shot (pocket secured, comfortable distance from the next target,
+  central, away from rails/pockets). The server recomputes the identical
+  choice at shoot time, so the prediction you see is the shot you get. A
+  tiny "AUTO" cue-ball icon on the cloth shows the chosen strike point;
+  the cue stick shifts sideways for side-spin strikes. There is no bottom
+  control bar: holding loads the shot (cue pulls back, a charge arc fills
+  around the cue ball), `↑`/`↓` trims preview power. Chat is docked on
+  the right (with an emote row — emotes float over the table by the
+  sender's corner).
 - Prediction is a **rollout**: the client clones the table, strikes the cue
   ball exactly as the server will, and steps the real physics forward. The
   dashed guide shows the true cue path (cushions included), the ghost-ball
@@ -49,23 +53,28 @@ server and in the browser:
 
 - Fixed-substep simulation (~480 Hz inside each 60 Hz tick) so a full-power
   break can't tunnel through balls or pockets.
-- Equal-mass ball collisions with restitution (0.96) and a touch of tangential
-  friction; cushion bounces at 0.78 restitution with cloth grab.
+- Equal-mass ball collisions solved **iteratively** (3 impulse passes per
+  substep, restitution only on the first, penetration slop + 80%
+  correction, near-inelastic micro-contacts) so dense clusters like a
+  breaking rack neither gain nor drain energy depending on pair order —
+  verified by a break test asserting bounded speed, rack spread, and no
+  residual overlaps. Cushion bounces at 0.78 restitution with cloth grab.
 - Rolling resistance + light drag bring balls to a genuine stop — tuned so
   balls keep travelling for several seconds after contact (a medium shot
   rolls ~3–4 s); pockets capture by distance to six pocket centres.
 - **Spin from strike-point torque + sliding friction.** The cue impulse
-  acts at the chosen contact point, so torque (I = ⅖mR² for a solid sphere)
-  sets the ball's surface spin directly. The ball then slides before it
-  grips: kinetic friction decelerates the centre while its torque spins
-  the surface toward rolling at 5/2× the friction acceleration — the real
-  solid-sphere grip factor. Follow/draw after contact is that stored spin
-  converting back to translation, so a long draw shot has already gripped
-  to plain rolling by arrival (just like a real long draw). Side strike
-  becomes yaw "english" that kicks off cushions and throws sideways at
-  contact. Strikes beyond ~0.74R from centre are strained (pace loss +
-  deterministic squirt, so prediction matches the server); beyond the
-  ball's safe face they miscue outright.
+  acts at the strike point the auto-spin scorer chose, so torque
+  (I = ⅖mR² for a solid sphere) sets the ball's surface spin directly.
+  The ball then slides before it grips: kinetic friction decelerates the
+  centre while its torque spins the surface toward rolling at 5/2× the
+  friction acceleration — the real solid-sphere grip factor. Follow/draw
+  after contact is that stored spin converting back to translation, so a
+  long draw shot has already gripped to plain rolling by arrival (just
+  like a real long draw). Side strike becomes yaw "english" that kicks
+  off cushions and throws sideways at contact. A ball is only "stopped"
+  when it has neither pace nor stored spin — otherwise friction from the
+  remaining spin correctly pulls a drawn cue ball backwards through zero
+  velocity instead of freezing it.
 
 Rules decisions live in `game/rules.js` as a pure function of one shot's
 events (first contact, pocketed balls, rail-after-contact, scratch), which

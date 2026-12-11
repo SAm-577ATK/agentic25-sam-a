@@ -79,8 +79,8 @@ export function createBalls() {
     [11, 4, 14, 5],
     [6, 13, 15, 7, 12],
   ];
-  const rowDx = BALL_R * 2 * 0.866 + 0.4;
-  const colDy = BALL_R * 2 + 0.4;
+  const rowDx = BALL_R * 2 * 0.866 + 0.1;
+  const colDy = BALL_R * 2 + 0.1;
   rows.forEach((row, r) => {
     row.forEach((id, i) => {
       const x = FOOT_SPOT.x + r * rowDx;
@@ -172,55 +172,59 @@ function speedOf(b) {
 function stepBall(b, h, events) {
   if (!b.active) return;
   let speed = speedOf(b);
-  if (speed > 0) {
-    // Rolling resistance (always acting).
-    const next = speed - (ROLL_DECEL + ROLL_DRAG * speed) * h;
-    if (next <= STOP_SPEED) {
-      b.vx = 0;
-      b.vy = 0;
-      b.topX = 0;
-      b.topY = 0;
-      b.english = 0;
-      speed = 0;
-    } else {
-      const scale = next / speed;
-      b.vx *= scale;
-      b.vy *= scale;
-    }
+  let slipX = b.vx - b.topX;
+  let slipY = b.vy - b.topY;
+  let slipMag = Math.hypot(slipX, slipY);
+
+  // Truly at rest: no pace and no stored spin to restart it. (A ball whose
+  // centre velocity has just crossed zero after a draw collision still has
+  // large slip — friction is about to pull it backwards, so it is NOT at
+  // rest and must not be zeroed here.)
+  if (speed <= STOP_SPEED && slipMag <= 25) {
+    b.vx = 0;
+    b.vy = 0;
+    b.topX = 0;
+    b.topY = 0;
+    b.english = 0;
+    return;
   }
+
   if (speed > 0) {
-    // Sliding friction. The contact point's ground velocity is slip = v − top:
-    // friction opposes slip, accelerating the centre, while its torque spins
-    // the surface velocity toward rolling (5/2× the friction accel for a
-    // solid sphere). This grip phase is what turns draw into backward pull
-    // and follow into forward chase after the cue ball hits an object ball,
-    // and why spin applied over a long distance has mostly converted to
-    // plain rolling by the time it arrives.
-    const slipX = b.vx - b.topX;
-    const slipY = b.vy - b.topY;
-    const slipMag = Math.hypot(slipX, slipY);
-    if (slipMag > 2) {
-      const ax = (-SLIDE_DECEL * slipX) / slipMag;
-      const ay = (-SLIDE_DECEL * slipY) / slipMag;
-      b.vx += ax * h;
-      b.vy += ay * h;
-      b.topX += -SLIDE_GRIP * ax * h;
-      b.topY += -SLIDE_GRIP * ay * h;
-    } else {
-      b.topX = b.vx;
-      b.topY = b.vy;
-    }
-    b.english *= Math.exp(-SPIN_DECAY * h);
-    speed = speedOf(b);
-    if (speed <= STOP_SPEED) {
-      b.vx = 0;
-      b.vy = 0;
-      b.topX = 0;
-      b.topY = 0;
-      b.english = 0;
-      speed = 0;
-    }
+    // Rolling resistance (always acting); spin surface scales with it so a
+    // rolling ball stays rolling.
+    const next = Math.max(0, speed - (ROLL_DECEL + ROLL_DRAG * speed) * h);
+    const scale = speed > 0 ? next / speed : 0;
+    b.vx *= scale;
+    b.vy *= scale;
+    b.topX *= scale;
+    b.topY *= scale;
   }
+
+  // Sliding friction. The contact point's ground velocity is slip = v − top:
+  // friction opposes slip, accelerating the centre, while its torque spins
+  // the surface velocity toward rolling (5/2× the friction accel for a
+  // solid sphere). This grip phase is what turns draw into backward pull
+  // and follow into forward chase after the cue ball hits an object ball,
+  // and why spin applied over a long distance has mostly converted to
+  // plain rolling by the time it arrives. It also acts at zero centre
+  // velocity when spin remains — that is the draw-back itself.
+  slipX = b.vx - b.topX;
+  slipY = b.vy - b.topY;
+  slipMag = Math.hypot(slipX, slipY);
+  if (slipMag > 2) {
+    const ax = (-SLIDE_DECEL * slipX) / slipMag;
+    const ay = (-SLIDE_DECEL * slipY) / slipMag;
+    b.vx += ax * h;
+    b.vy += ay * h;
+    b.topX += -SLIDE_GRIP * ax * h;
+    b.topY += -SLIDE_GRIP * ay * h;
+  } else {
+    b.topX = b.vx;
+    b.topY = b.vy;
+  }
+  b.english *= Math.exp(-SPIN_DECAY * h);
+
+  speed = speedOf(b);
   if (speed === 0) return;
 
   b.x += b.vx * h;
@@ -290,7 +294,17 @@ function stepBall(b, h, events) {
   }
 }
 
-function collidePair(a, b, events) {
+/**
+ * Velocity impulse for one pair (no positional change here — that's
+ * separatePair, run once per substep after the impulse iterations).
+ * iteration 0 applies restitution, tangential friction, spin effects and
+ * records the event; later iterations only remove residual approach
+ * velocity (inelastic), which is what makes dense clusters — above all a
+ * breaking rack — distribute energy consistently instead of pumping or
+ * draining it depending on pair resolution order. Slow contacts are
+ * near-inelastic so resting clusters don't micro-bounce.
+ */
+function collidePair(a, b, events, iteration) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const minDist = BALL_R * 2;
@@ -301,58 +315,74 @@ function collidePair(a, b, events) {
   const nx = dx / dist;
   const ny = dy / dist;
 
-  // Separate overlapping balls so they never stick together.
-  const overlap = (minDist - dist) / 2;
-  a.x -= nx * overlap;
-  a.y -= ny * overlap;
-  b.x += nx * overlap;
-  b.y += ny * overlap;
-
   const rvx = a.vx - b.vx;
   const rvy = a.vy - b.vy;
   const approach = rvx * nx + rvy * ny;
   if (approach <= 0) return;
 
-  // Remember cue-ball velocity before impact: follow/draw act along it.
   const cue = a.id === 0 ? a : b.id === 0 ? b : null;
   const cuePreVx = cue ? cue.vx : 0;
   const cuePreVy = cue ? cue.vy : 0;
 
-  // Equal-mass elastic collision with restitution.
-  const j = ((1 + BALL_RESTITUTION) * approach) / 2;
+  const restitution = iteration === 0 ? (approach > 18 ? BALL_RESTITUTION : 0.1) : 0;
+  const j = ((1 + restitution) * approach) / 2;
   a.vx -= j * nx;
   a.vy -= j * ny;
   b.vx += j * nx;
   b.vy += j * ny;
 
-  // A whisper of tangential friction between the balls.
-  const tx = -ny;
-  const ty = nx;
-  const vt = rvx * tx + rvy * ty;
-  a.vx -= tx * vt * 0.012;
-  a.vy -= ty * vt * 0.012;
-  b.vx += tx * vt * 0.012;
-  b.vy += ty * vt * 0.012;
+  if (iteration === 0) {
+    // A whisper of tangential friction between the balls.
+    const tx = -ny;
+    const ty = nx;
+    const vt = rvx * tx + rvy * ty;
+    a.vx -= tx * vt * 0.012;
+    a.vy -= ty * vt * 0.012;
+    b.vx += tx * vt * 0.012;
+    b.vy += ty * vt * 0.012;
 
-  // Spin at contact: angular momentum is (mostly) untouched by the normal
-  // impulse, so top/back-spin survives proportionally and cloth friction
-  // converts it over the following inches — follow chases through, draw
-  // pulls back. Yaw (english) adds a small sideways throw right at contact
-  // and is largely spent there.
-  if (cue) {
-    const preSpeed = Math.hypot(cuePreVx, cuePreVy);
-    if (preSpeed > 0 && cue.english !== 0) {
-      const rx = -cuePreVy / preSpeed;
-      const ry = cuePreVx / preSpeed;
-      cue.vx += rx * cue.english * BALL_R * 0.01;
-      cue.vy += ry * cue.english * BALL_R * 0.01;
-      cue.english *= 0.4;
+    // Spin at contact: angular momentum is (mostly) untouched by the normal
+    // impulse, so top/back-spin survives proportionally and cloth friction
+    // converts it over the following inches — follow chases through, draw
+    // pulls back. Yaw (english) adds a small sideways throw right at contact
+    // and is largely spent there.
+    if (cue && approach > 25) {
+      const preSpeed = Math.hypot(cuePreVx, cuePreVy);
+      if (preSpeed > 0 && cue.english !== 0) {
+        const rx = -cuePreVy / preSpeed;
+        const ry = cuePreVx / preSpeed;
+        cue.vx += rx * cue.english * BALL_R * 0.01;
+        cue.vy += ry * cue.english * BALL_R * 0.01;
+        cue.english *= 0.4;
+      }
+      cue.topX *= 0.85;
+      cue.topY *= 0.85;
     }
-    cue.topX *= 0.85;
-    cue.topY *= 0.85;
-  }
 
-  events.push({ type: "ballhit", a: a.id, b: b.id, strength: approach });
+    events.push({ type: "ballhit", a: a.id, b: b.id, strength: approach });
+  }
+}
+
+// Positional correction with a small slop allowance: overlaps under the
+// slop are tolerated (balls in a freezing rack sit that close), deeper
+// overlaps are corrected at 80% so clusters settle instead of popping.
+const PENETRATION_SLOP = 0.5;
+function separatePair(a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const minDist = BALL_R * 2;
+  const distSq = dx * dx + dy * dy;
+  if (distSq >= minDist * minDist || distSq === 0) return;
+  const dist = Math.sqrt(distSq);
+  const overlap = minDist - dist - PENETRATION_SLOP;
+  if (overlap <= 0) return;
+  const nx = dx / dist;
+  const ny = dy / dist;
+  const corr = (overlap * 0.8) / 2;
+  a.x -= nx * corr;
+  a.y -= ny * corr;
+  b.x += nx * corr;
+  b.y += ny * corr;
 }
 
 /**
@@ -365,14 +395,171 @@ export function stepBalls(balls, dt, events = []) {
   const h = dt / substeps;
   for (let s = 0; s < substeps; s++) {
     for (const b of balls) stepBall(b, h, events);
+    // Iterative velocity solver (3 passes), then one separation pass.
+    for (let iter = 0; iter < 3; iter++) {
+      for (let i = 0; i < balls.length; i++) {
+        if (!balls[i].active) continue;
+        for (let j = i + 1; j < balls.length; j++) {
+          if (balls[j].active) collidePair(balls[i], balls[j], events, iter);
+        }
+      }
+    }
     for (let i = 0; i < balls.length; i++) {
       if (!balls[i].active) continue;
       for (let j = i + 1; j < balls.length; j++) {
-        if (balls[j].active) collidePair(balls[i], balls[j], events);
+        if (balls[j].active) separatePair(balls[i], balls[j]);
       }
     }
   }
   return events;
+}
+
+/**
+ * Rollout simulation of one shot from a stationary layout: clone the balls,
+ * strike the cue ball exactly as the server does, and step the real physics.
+ * Returns the cue-ball path before/after first contact, the first hit made
+ * (ghost-ball point, object-ball direction and pace), pocketed balls, and
+ * end positions — everything prediction and auto-spin scoring need.
+ * With untilStopped, runs until all balls stop (or the cue ball drops).
+ */
+export function simulateShot(balls, angle, power, spinX = 0, spinY = 0, opts = {}) {
+  const dt = opts.dt ?? 1 / 120;
+  const maxSteps = opts.maxSteps ?? 220;
+  const postSteps = opts.postSteps ?? 70;
+  const untilStopped = opts.untilStopped ?? false;
+
+  const sim = balls.filter((b) => b.active).map((b) => makeBall(b.id, b.x, b.y));
+  const simCue = sim.find((b) => b.id === 0);
+  if (!simCue) {
+    return { prePath: [], postPath: null, firstHit: null, pocketedIds: [], cuePocketed: false, cueEnd: null, endBalls: [] };
+  }
+  strikeCueBall(simCue, angle, shotSpeedForPower(power), spinX, spinY);
+
+  const prePath = [{ x: simCue.x, y: simCue.y }];
+  let postPath = null;
+  let firstHit = null;
+  let hitStep = -1;
+  const pocketedIds = [];
+  let cuePocketed = false;
+
+  for (let step = 0; step < maxSteps; step++) {
+    const events = [];
+    stepBalls(sim, dt, events);
+
+    for (const ev of events) {
+      if (ev.type === "pocket") {
+        if (ev.id === 0) cuePocketed = true;
+        else pocketedIds.push(ev.id);
+      }
+    }
+
+    if (!firstHit) {
+      const hitEvent = events.find((e) => e.type === "ballhit" && (e.a === 0 || e.b === 0));
+      if (hitEvent) {
+        const oid = hitEvent.a === 0 ? hitEvent.b : hitEvent.a;
+        const ob = sim.find((b) => b.id === oid);
+        const osp = Math.hypot(ob.vx, ob.vy);
+        firstHit = {
+          id: oid,
+          ghost: { x: simCue.x, y: simCue.y },
+          objDir: osp > 0 ? { x: ob.vx / osp, y: ob.vy / osp } : { x: Math.cos(angle), y: Math.sin(angle) },
+          objSpeed: osp,
+        };
+        hitStep = step;
+        postPath = [{ x: simCue.x, y: simCue.y }];
+        prePath.push({ x: simCue.x, y: simCue.y });
+      }
+    }
+
+    (firstHit ? postPath : prePath).push({ x: simCue.x, y: simCue.y });
+
+    if (cuePocketed) break;
+    if (!untilStopped && firstHit) {
+      // A meaningful second contact ends the drawn path; mere residual
+      // nudges (balls still touching after impact) must not truncate it.
+      const secondContact = step > hitStep
+        && events.some((e) => e.type === "ballhit" && (e.a === 0 || e.b === 0) && e.strength > 25);
+      if (secondContact) break;
+      if (events.some((e) => e.type === "rail" && e.id === 0)) break;
+      if (step - hitStep > postSteps) break;
+    }
+    if (allStopped(sim)) break;
+  }
+
+  return {
+    prePath,
+    postPath,
+    firstHit,
+    pocketedIds,
+    cuePocketed,
+    cueEnd: { x: simCue.x, y: simCue.y },
+    endBalls: sim.map((b) => ({ id: b.id, x: b.x, y: b.y, active: b.active })),
+  };
+}
+
+const AUTO_SPIN_CANDIDATES = [
+  [0, 0], [0, 0.85], [0, -0.85],
+  [0.6, 0.6], [-0.6, 0.6], [0.6, -0.6], [-0.6, -0.6],
+  [0.85, 0], [-0.85, 0],
+];
+
+/**
+ * Decide the strike point automatically — the player never picks spin.
+ * Each candidate strike point is rolled out to a full stop and scored by
+ * where the cue ball ends up: pocketing the target is best, then ending a
+ * comfortable distance from the next target ball, near the middle of the
+ * table, away from rails and pockets (scratch danger), with a small
+ * preference for plainer strikes. Deterministic: client prediction and the
+ * authoritative server run the identical calculation on identical input.
+ */
+export function chooseAutoSpin(balls, angle, power, targetIds = []) {
+  const cueStart = balls.find((b) => b.id === 0);
+  const center = { x: (TABLE.left + TABLE.right) / 2, y: (TABLE.top + TABLE.bottom) / 2 };
+  let best = { spinX: 0, spinY: 0, score: -Infinity };
+
+  for (const [sx, sy] of AUTO_SPIN_CANDIDATES) {
+    const r = simulateShot(balls, angle, power, sx, sy, { untilStopped: true, maxSteps: 600 });
+    let score = 0;
+    const hitId = r.firstHit?.id ?? null;
+    if (r.cuePocketed) score -= 100000;
+    if (hitId !== null && r.pocketedIds.includes(hitId)) score += 300;
+
+    const endById = new Map(r.endBalls.map((b) => [b.id, b]));
+    let ideal = 260;
+    if (hitId !== null && cueStart) {
+      const hb = balls.find((b) => b.id === hitId);
+      if (hb) ideal = Math.min(380, Math.max(180, Math.hypot(hb.x - cueStart.x, hb.y - cueStart.y) * 0.85));
+    }
+    const nextEnd = targetIds
+      .filter((id) => id !== hitId && endById.get(id)?.active)
+      .map((id) => endById.get(id))
+      .sort((a, b) => Math.hypot(a.x - r.cueEnd.x, a.y - r.cueEnd.y) - Math.hypot(b.x - r.cueEnd.x, b.y - r.cueEnd.y))[0];
+    if (nextEnd) {
+      score -= Math.abs(Math.hypot(nextEnd.x - r.cueEnd.x, nextEnd.y - r.cueEnd.y) - ideal) * 1.15;
+    } else {
+      score -= 150;
+    }
+
+    score -= Math.hypot(r.cueEnd.x - center.x, r.cueEnd.y - center.y) * 0.12;
+
+    const railDist = Math.min(
+      r.cueEnd.x - (TABLE.left + BALL_R),
+      TABLE.right - BALL_R - r.cueEnd.x,
+      r.cueEnd.y - (TABLE.top + BALL_R),
+      TABLE.bottom - BALL_R - r.cueEnd.y,
+    );
+    if (railDist < 38) score -= (38 - railDist) * 2.2;
+
+    for (const p of POCKETS) {
+      const d = Math.hypot(r.cueEnd.x - p.x, r.cueEnd.y - p.y);
+      if (d < 64) score -= (64 - d) * 1.6;
+    }
+
+    score -= 16 * Math.hypot(sx, sy); // prefer the plainer strike on ties
+
+    if (score > best.score) best = { spinX: sx, spinY: sy, score };
+  }
+  return best;
 }
 
 /** Is this spot legal for placing the cue ball (ball-in-hand)? */
