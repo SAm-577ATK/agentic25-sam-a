@@ -252,6 +252,7 @@ function resolveShot(room) {
   const parts = [];
   if (shot.miscue) parts.push(`That miscue hurt ${shooter}! 😵`);
   if (shot.pairMade) parts.push("Pair production! π⁺π⁻ created ✦");
+  if (shot.annihilated) parts.push("Annihilation! 💥");
 
   // Scoring: every pocketed particle carries points (pair-produced mesons
   // are worth the most). Foul shots score nothing.
@@ -262,6 +263,7 @@ function resolveShot(room) {
     if (info) points += info.points || 0;
     return info ? info.symbol : `#${id}`;
   });
+  if (!decision.foul) points += shot.annihilationBonus || 0;
   if (!decision.foul && points > 0) room.scores[shot.slot] += points;
 
   if (decision.assignment) {
@@ -337,7 +339,7 @@ function trySpawnPair(room, ev, fx) {
     ball.vy = ev.ty * sign * ejectSpeed + ev.ny * sign * 70;
     room.balls.push(ball);
   }
-  fx.push({ type: "pair" });
+  fx.push({ type: "pair", x: ev.x, y: ev.y });
 }
 
 function stepRoom(room) {
@@ -346,9 +348,15 @@ function stepRoom(room) {
   const fx = [];
   let strongestHit = 0;
 
+  let strongestHitPos = null;
   for (const ev of events) {
     if (ev.type === "ballhit") {
-      strongestHit = Math.max(strongestHit, ev.strength);
+      if (ev.strength > strongestHit) {
+        strongestHit = ev.strength;
+        const ba = room.balls.find((b) => b.id === ev.a);
+        const bb = room.balls.find((b) => b.id === ev.b);
+        if (ba && bb) strongestHitPos = { x: (ba.x + bb.x) / 2, y: (ba.y + bb.y) / 2 };
+      }
       if (room.shot && room.shot.firstHitId === null && (ev.a === 0 || ev.b === 0)) {
         room.shot.firstHitId = ev.a === 0 ? ev.b : ev.a;
       }
@@ -356,16 +364,27 @@ function stepRoom(room) {
       fx.push({ type: "rail", strength: Math.round(ev.strength) });
       if (room.shot && room.shot.firstHitId !== null) room.shot.railAfterHit = true;
     } else if (ev.type === "pocket") {
-      fx.push({ type: "pocket", id: ev.id });
+      fx.push({ type: "pocket", id: ev.id, pocket: ev.pocket });
       if (room.shot) {
         if (ev.id === 0) room.shot.cuePocketed = true;
         else room.shot.pocketed.push(ev.id);
       }
     } else if (ev.type === "pairProduction") {
       trySpawnPair(room, ev, fx);
+    } else if (ev.type === "annihilation") {
+      fx.push({ type: "annihilation", x: ev.x, y: ev.y });
+      if (room.shot) {
+        room.shot.pocketed.push(ev.a, ev.b);
+        room.shot.annihilated = true;
+        room.shot.annihilationBonus = (room.shot.annihilationBonus || 0) + 4;
+      }
+    } else if (ev.type === "decay") {
+      fx.push({ type: "decay", x: ev.x, y: ev.y });
     }
   }
-  if (strongestHit > 30) fx.push({ type: "ballhit", strength: Math.round(strongestHit) });
+  if (strongestHit > 30) {
+    fx.push({ type: "ballhit", strength: Math.round(strongestHit), x: strongestHitPos?.x, y: strongestHitPos?.y });
+  }
   room._fx = fx;
 
   if (allStopped(room.balls)) {
@@ -412,6 +431,8 @@ function handleShoot(conn, msg) {
     railAfterHit: false,
     miscue: strike.miscue,
     pairMade: false,
+    annihilated: false,
+    annihilationBonus: 0,
   };
   room.phase = "rolling";
   room.lastResult = strike.miscue ? `${conn.name} miscues it! 😵` : `${conn.name} takes the shot…`;

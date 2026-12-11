@@ -79,6 +79,15 @@ server and in the browser:
   quarks/antiquarks/mesons feel a short-range strong attraction inside
   4 ball radii. Forces act only while particles are actually moving, so
   resting clusters stay stable. Prediction rollouts include them.
+- **Annihilation.** A particle meeting its antiparticle hard enough
+  (u+ū, d+d̄ above ~1180 pace; the loosely-bound π⁺π⁻ above ~420) converts
+  entirely into energy: both vanish in a flash, count as pocketed for the
+  shooter, and earn a +4 bonus. Heavy quarks **decay** on violent hits
+  (t→b→s, same group, new symbol/points) with a violet burst. Slow
+  neighbouring quarks in mid-roll visibly **bond** (pulsing gold link with
+  an orbiting sparkle), and fast particles shed charge-coloured trails.
+  Collision sparks, pocket bursts and expanding rings are drawn by a small
+  additive canvas particle system fed by server fx events.
 - **Pair production.** A collision violent enough (approach pace ≥ ~1020
   units/s) can materialise a π⁺π⁻ pair ejecting sideways from the impact
   (server-side probability rising with energy, capped at one pair per

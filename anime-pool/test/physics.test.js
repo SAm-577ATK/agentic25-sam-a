@@ -238,6 +238,40 @@ describe("particles & forces", () => {
     expect(ev.approach).toBeGreaterThanOrEqual(1020);
   });
 
+  test("pion pair annihilates at moderate energy and both vanish", () => {
+    const p1 = makeBall(101, 200, 270);
+    p1.vx = 600;
+    const p2 = makeBall(102, 280, 270);
+    const events = run([p1, p2], 0.3);
+    const ev = events.find((e) => e.type === "annihilation");
+    expect(ev).toBeTruthy();
+    expect([ev.a, ev.b].sort()).toEqual([101, 102]);
+    expect(p1.active).toBe(false);
+    expect(p2.active).toBe(false);
+  });
+
+  test("quark–antiquark pairs survive gentle collisions", () => {
+    const u = makeBall(1, 200, 270);
+    u.vx = 400;
+    const ubar = makeBall(9, 280, 270);
+    const events = run([u, ubar], 0.3);
+    expect(events.some((e) => e.type === "annihilation")).toBe(false);
+    expect(u.active && ubar.active).toBe(true);
+  });
+
+  test("a violent hit decays a top quark into a bottom quark, once", () => {
+    const cue = makeBall(0, 200, 270);
+    strikeCueBall(cue, 0, 1400, 0, 0);
+    const top = makeBall(5, 280, 270);
+    expect(top.particle.symbol).toBe("t");
+    const events = run([cue, top], 0.25);
+    const decays = events.filter((e) => e.type === "decay");
+    expect(decays.length).toBe(1);
+    expect(decays[0]).toMatchObject({ from: "t", to: "b" });
+    expect(top.particle.symbol).toBe("b");
+    expect(top.id).toBe(5); // identity/group unchanged, only the particle decays
+  });
+
   test("a gentle collision does not report pair production", () => {
     const cue = makeBall(0, 200, 270);
     cue.vx = 500;

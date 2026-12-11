@@ -104,6 +104,7 @@ export function makeBall(id, x, y) {
     topY: 0,
     english: 0,
     particle: PARTICLE_INFO[id] ? { ...PARTICLE_INFO[id] } : null,
+    decayed: false,
   };
 }
 
@@ -145,6 +146,11 @@ const EM_MAX_ACCEL = 350; // cap so close approaches stay controllable
 const STRONG_RANGE = BALL_R * 4; // residual strong force reach (quarks only)
 const STRONG_FORCE = 40; // short-range quark attraction at contact
 const PAIR_PRODUCTION_MIN_APPROACH = 1020; // collision pace that can create particles
+// Particle + antiparticle pairs annihilate above these approach paces
+// (pions are loosely bound, so they annihilate far more readily).
+const ANNIHILATION_THRESHOLDS = { "1,9": 1180, "2,10": 1180, "101,102": 420 };
+const DECAY_MIN_APPROACH = 700; // heavy quarks decay on hits this violent
+const DECAY_DAUGHTERS = { 5: 6, 6: 4 }; // t → b → s (same solid group)
 const MIN_SHOT_SPEED = 320;
 const MAX_SHOT_SPEED = 1750;
 
@@ -368,6 +374,27 @@ function collidePair(a, b, events, iteration) {
   const cuePreVx = cue ? cue.vx : 0;
   const cuePreVy = cue ? cue.vy : 0;
 
+  // Annihilation: a particle meeting its antiparticle head-on at enough
+  // energy converts entirely into a flash of energy — both vanish. The
+  // server scores them as pocketed (plus an annihilation bonus).
+  if (iteration === 0) {
+    const pairKey = a.id < b.id ? `${a.id},${b.id}` : `${b.id},${a.id}`;
+    const annThreshold = ANNIHILATION_THRESHOLDS[pairKey];
+    if (annThreshold && approach >= annThreshold) {
+      events.push({ type: "ballhit", a: a.id, b: b.id, strength: approach });
+      events.push({
+        type: "annihilation", a: a.id, b: b.id,
+        x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, approach,
+      });
+      for (const ball of [a, b]) {
+        ball.active = false;
+        ball.vx = 0; ball.vy = 0;
+        ball.topX = 0; ball.topY = 0; ball.english = 0;
+      }
+      return;
+    }
+  }
+
   const restitution = iteration === 0 ? (approach > 18 ? BALL_RESTITUTION : 0.1) : 0;
   const j = ((1 + restitution) * approach) / 2;
   a.vx -= j * nx;
@@ -417,6 +444,20 @@ function collidePair(a, b, events, iteration) {
         nx, ny, tx: -ny, ty: nx,
         approach,
       });
+    }
+
+    // Heavy-quark decay: a violent hit knocks a top (or bottom) quark into
+    // its lighter daughter. Identity (and group) changes, pace continues.
+    if (approach >= DECAY_MIN_APPROACH) {
+      for (const ball of [a, b]) {
+        const daughterId = DECAY_DAUGHTERS[ball.id];
+        if (daughterId && !ball.decayed) {
+          const from = ball.particle?.symbol;
+          ball.particle = { ...PARTICLE_INFO[daughterId] };
+          ball.decayed = true;
+          events.push({ type: "decay", id: ball.id, x: ball.x, y: ball.y, from, to: ball.particle.symbol });
+        }
+      }
     }
   }
 }

@@ -113,6 +113,136 @@ function blip(freqA, freqB, dur, gain, type = "sine", when = 0) {
   osc.stop(t + dur + 0.02);
 }
 
+// ---------- canvas particle effects (purely visual) ----------
+const fxParticles = [];
+const fxRings = [];
+let fxLastT = 0;
+
+function spawnBurst(x, y, colors, count, speed, life = 0.55, size = 2.6) {
+  if (x == null || y == null) return;
+  for (let i = 0; i < count; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const sp = speed * (0.25 + Math.random() * 0.75);
+    const lf = life * (0.6 + Math.random() * 0.7);
+    fxParticles.push({
+      x, y,
+      vx: Math.cos(ang) * sp,
+      vy: Math.sin(ang) * sp,
+      life: lf, max: lf,
+      color: colors[i % colors.length],
+      size: size * (0.6 + Math.random() * 0.8),
+    });
+  }
+  while (fxParticles.length > 280) fxParticles.shift();
+}
+
+function spawnRing(x, y, color, maxR = 64) {
+  if (x == null || y == null) return;
+  fxRings.push({ x, y, r: 6, maxR, life: 0.45, max: 0.45, color });
+}
+
+function updateFx(dt) {
+  for (let i = fxParticles.length - 1; i >= 0; i--) {
+    const p = fxParticles[i];
+    p.life -= dt;
+    if (p.life <= 0) { fxParticles.splice(i, 1); continue; }
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    const drag = Math.max(0, 1 - 2.2 * dt);
+    p.vx *= drag;
+    p.vy *= drag;
+  }
+  for (let i = fxRings.length - 1; i >= 0; i--) {
+    const r = fxRings[i];
+    r.life -= dt;
+    r.r += 150 * dt;
+    if (r.life <= 0) fxRings.splice(i, 1);
+  }
+}
+
+function drawFxParticles() {
+  if (!fxParticles.length && !fxRings.length) return;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const p of fxParticles) {
+    const alpha = clamp(p.life / p.max, 0, 1);
+    if (p.size >= 2.4) {
+      drawSparkle(p.x, p.y, p.size * 0.6, alpha, p.color);
+    } else {
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  for (const r of fxRings) {
+    const alpha = clamp(r.life / r.max, 0, 1);
+    ctx.globalAlpha = alpha * 0.9;
+    ctx.strokeStyle = r.color;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// Fast-moving particles shed a faint charged trail.
+function emitTrails(balls) {
+  if (roomState?.phase !== "rolling") return;
+  const velById = new Map(roomState.balls.map((b) => [b.id, b]));
+  for (const b of balls) {
+    if (!b.active) continue;
+    const v = velById.get(b.id);
+    if (!v || Math.hypot(v.vx, v.vy) < 380 || Math.random() > 0.55) continue;
+    const part = b.particle || PARTICLE_INFO[b.id];
+    const color = part && part.charge > 0 ? "#35c4e8" : part && part.charge < 0 ? "#ff5d8f" : "#b8b3d9";
+    spawnBurst(b.x, b.y, [color], 1, 45, 0.4, 2.1);
+  }
+}
+
+// Hadron bonds: slow neighbouring quarks in mid-roll briefly link up —
+// a pulsing gold bond with an orbiting sparkle at its midpoint.
+function drawHadronBonds(balls) {
+  if (roomState?.phase !== "rolling") return;
+  const now = performance.now();
+  const quarkish = (b) => {
+    const k = (b.particle || PARTICLE_INFO[b.id])?.kind;
+    return k === "quark" || k === "antiquark" || k === "meson";
+  };
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,210,63,.55)";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 6]);
+  ctx.lineDashOffset = -(now / 28) % 12;
+  let pairIndex = 0;
+  for (let i = 0; i < balls.length; i++) {
+    const a = balls[i];
+    if (!a.active || !quarkish(a)) continue;
+    const va = roomState.balls.find((x) => x.id === a.id);
+    for (let j = i + 1; j < balls.length; j++) {
+      const b = balls[j];
+      if (!b.active || !quarkish(b)) continue;
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (d >= 74) continue;
+      const vb = roomState.balls.find((x) => x.id === b.id);
+      const relSpeed = Math.hypot((va?.vx || 0) - (vb?.vx || 0), (va?.vy || 0) - (vb?.vy || 0));
+      if (relSpeed > 190) continue;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      const ang = now / 280 + pairIndex * 1.7;
+      drawSparkle(midX + Math.cos(ang) * 10, midY + Math.sin(ang) * 10, 2.2, 0.85, "#ffd23f");
+      pairIndex++;
+    }
+  }
+  ctx.restore();
+}
+
 function playFx(fxList) {
   for (const fx of fxList) {
     if (fx.type === "shoot") {
@@ -121,11 +251,19 @@ function playFx(fxList) {
     } else if (fx.type === "ballhit") {
       const s = clamp(fx.strength / 900, 0.1, 1);
       blip(1900 + s * 900, 700, 0.035, 0.05 + s * 0.22, "square");
+      if (fx.x != null && fx.strength > 260) {
+        spawnBurst(fx.x, fx.y, ["#ffffff", "#ffd23f"], Math.min(10, Math.round(fx.strength / 120)), 170, 0.4, 2.2);
+      }
     } else if (fx.type === "rail") {
       blip(210, 90, 0.07, clamp(fx.strength / 2500, 0.03, 0.15), "triangle");
     } else if (fx.type === "pocket") {
       blip(520, 130, 0.18, 0.22, "sine");
       blip(1318, 1568, 0.12, 0.07, "sine", 0.09);
+      const p = POCKETS.find((pk) => pk.name === fx.pocket);
+      if (p) {
+        spawnBurst(p.x, p.y, ["#ffd23f", "#ffffff"], 14, 210, 0.6);
+        spawnRing(p.x, p.y, "#ffd23f", 52);
+      }
     } else if (fx.type === "place") {
       blip(880, 660, 0.06, 0.12, "sine");
     } else if (fx.type === "miscue") {
@@ -134,6 +272,17 @@ function playFx(fxList) {
     } else if (fx.type === "pair") {
       blip(1200, 1900, 0.12, 0.14, "sine");
       blip(600, 950, 0.16, 0.1, "sine", 0.05);
+      spawnBurst(fx.x, fx.y, ["#35c4e8", "#ff5d8f", "#ffffff"], 24, 270, 0.65);
+      spawnRing(fx.x, fx.y, "#9be7ff", 72);
+    } else if (fx.type === "annihilation") {
+      blip(1400, 80, 0.25, 0.22, "sawtooth");
+      blip(2000, 400, 0.18, 0.12, "square", 0.03);
+      spawnBurst(fx.x, fx.y, ["#ffffff", "#ffd23f", "#b79bff"], 32, 360, 0.75, 3);
+      spawnRing(fx.x, fx.y, "#ffffff", 95);
+    } else if (fx.type === "decay") {
+      blip(700, 180, 0.18, 0.14, "triangle");
+      spawnBurst(fx.x, fx.y, ["#b79bff", "#ffffff"], 14, 200, 0.55);
+      spawnRing(fx.x, fx.y, "#b79bff", 48);
     } else if (fx.type === "rack") {
       for (let i = 0; i < 5; i++) blip(1500 + i * 150, 600, 0.04, 0.12, "square", i * 0.05);
     }
@@ -1169,8 +1318,10 @@ function legalTargets(state, balls) {
   return balls.filter((b) => b.active && ballGroup(b.id) === group);
 }
 
-function draw() {
+function draw(now = performance.now()) {
   requestAnimationFrame(draw);
+  const dt = fxLastT ? clamp((now - fxLastT) / 1000, 0, 0.05) : 0;
+  fxLastT = now;
   if (!roomState) {
     ctx.clearRect(0, 0, TABLE.width, TABLE.height);
     return;
@@ -1219,6 +1370,7 @@ function draw() {
   for (const b of balls) {
     if (b.active) drawBall(b);
   }
+  drawHadronBonds(balls);
 
   // Ball-in-hand placement ghost
   if (isMyTurnAiming() && state.ballInHand && mouse.inside) {
@@ -1243,6 +1395,10 @@ function draw() {
     drawAutoSpinIndicator(guideSpin.x, guideSpin.y);
     drawCue(cue, showAngle, showPower, guideSpin.x * BALL_R * 0.78);
   }
+
+  updateFx(dt);
+  emitTrails(balls);
+  drawFxParticles();
 
   canvas.classList.toggle("placing", Boolean(isMyTurnAiming() && state.ballInHand));
 }
