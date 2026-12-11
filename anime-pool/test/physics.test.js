@@ -91,7 +91,7 @@ describe("rails and pockets", () => {
     const cue = balls[0];
     cue.vx = 1100;
     cue.vy = 250;
-    run(balls, 12);
+    run(balls, 20);
     expect(allStopped(balls)).toBe(true);
     for (const b of balls) {
       expect(b.vx).toBe(0);

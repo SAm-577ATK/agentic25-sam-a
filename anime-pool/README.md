@@ -16,10 +16,16 @@ everyone else who opens the room spectates live.
 ## How it plays
 
 - **Aim** with the mouse/finger; **hold** to charge power and release to shoot
-  (or use the power slider + **Shoot!** button). `←` `→` fine-tunes aim,
-  `↑` `↓` adjusts power, holding `Space` charges a shot.
-- The **spin pad** sets english on the cue ball: follow (top), draw (back-spin)
-  and side spin all behave properly after contact and off the cushions.
+  (or use the power slider + **Shoot!** button). While charging, dragging
+  sideways rotates the aim in proportion to pixels moved — hold `Shift` for
+  extra-fine control, or trim with the mouse wheel / `←` `→` (and hold the
+  little ◀ ▶ buttons). `↑` `↓` adjusts power, holding `Space` charges a shot.
+  The cue, guide and ghost ball are drawn from the server's exact ball
+  positions while aiming, so what you see is where the shot goes.
+- The little **spin dial** (bottom bar, double-click to reset) sets english
+  on the cue ball: follow (top), draw (back-spin) and side spin all behave
+  properly after contact and off the cushions. The table fills the whole
+  screen; players, chat and announcements are just small floating pills.
 - A dashed guide shows the predicted path, ghost-ball contact point, object
   ball direction (yellow) and cue-ball deflection (pink). Dashed rings mark
   the balls you may legally hit first.
@@ -38,8 +44,9 @@ server and in the browser:
   break can't tunnel through balls or pockets.
 - Equal-mass ball collisions with restitution (0.96) and a touch of tangential
   friction; cushion bounces at 0.78 restitution with cloth grab.
-- Rolling resistance + light drag bring balls to a genuine stop; pockets
-  capture by distance to six pocket centres.
+- Rolling resistance + light drag bring balls to a genuine stop — tuned so
+  balls keep travelling for several seconds after contact (a medium shot
+  rolls ~3–4 s); pockets capture by distance to six pocket centres.
 - Cue-ball spin: follow pushes through contact, draw pulls back, side spin
   kicks off cushions and deflects after contact.
 

@@ -188,6 +188,33 @@ function cueBallFrom(list) {
   return list.find((b) => b.id === 0);
 }
 
+// While aiming every ball is stationary, so aim from the authoritative
+// server positions — never from interpolated render positions.
+function currentCue() {
+  if (!roomState) return null;
+  return cueBallFrom(roomState.phase === "aiming" ? roomState.balls : displayBalls());
+}
+
+const CHARGE_MS = 1500; // time to reach full power while holding
+const AIM_DEADZONE = 20; // ignore pointer wobble within this range of the cue ball
+
+function lerpAngle(a, b, t) {
+  let d = (b - a) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+
+function aimFromPointer(cue, pos) {
+  if (Math.hypot(pos.x - cue.x, pos.y - cue.y) < AIM_DEADZONE) return null;
+  return Math.atan2(pos.y - cue.y, pos.x - cue.x);
+}
+
+function updateCharge() {
+  chargePower = clamp((performance.now() - chargeStart) / CHARGE_MS, 0, 1);
+  $("powerSlider").value = Math.round(chargePower * 100);
+}
+
 function sendAim(force = false) {
   if (!isMyTurnAiming() || roomState.ballInHand) return;
   const now = performance.now();
@@ -220,18 +247,37 @@ function canvasPos(ev) {
 canvas.addEventListener("pointermove", (ev) => {
   const pos = canvasPos(ev);
   mouse = { ...pos, inside: true };
-  const cue = cueBallFrom(displayBalls());
-  if (cue && isMyTurnAiming() && !roomState.ballInHand) {
-    aimAngle = Math.atan2(pos.y - cue.y, pos.x - cue.x);
+  if (!roomState || !isMyTurnAiming() || roomState.ballInHand) return;
+
+  if (charging) {
+    // While holding to charge, sideways drag rotates the aim precisely in
+    // proportion to pixels moved (Shift = extra fine). The cursor's absolute
+    // position no longer fights the aim, so the cue stays exactly placed.
+    const sens = ev.shiftKey ? 0.00012 : 0.00085;
+    aimAngle += (ev.movementX || 0) * sens;
+    updateCharge();
+    sendAim();
+    return;
+  }
+
+  // Free move: aim follows the pointer direction, smoothed and with a
+  // deadzone around the cue ball so tiny wobbles don't swing the cue.
+  const cue = currentCue();
+  if (!cue?.active) return;
+  const raw = aimFromPointer(cue, pos);
+  if (raw !== null) {
+    aimAngle = lerpAngle(aimAngle, raw, ev.shiftKey ? 0.08 : 0.45);
     sendAim();
   }
-  if (charging) {
-    chargePower = clamp((performance.now() - chargeStart) / 1100, 0, 1);
-    $("powerSlider").value = Math.round(chargePower * 100);
-    $("powerFill").style.width = `${chargePower * 100}%`;
-    sendAim(true);
-  }
 });
+
+// Mouse wheel: precise aim trim (Shift = extra fine).
+canvas.addEventListener("wheel", (ev) => {
+  if (!isMyTurnAiming() || roomState.ballInHand) return;
+  ev.preventDefault();
+  aimAngle += Math.sign(ev.deltaY) * (ev.shiftKey ? 0.00012 : 0.0008);
+  sendAim();
+}, { passive: false });
 canvas.addEventListener("pointerleave", () => { mouse.inside = false; });
 
 canvas.addEventListener("pointerdown", (ev) => {
@@ -250,10 +296,11 @@ canvas.addEventListener("pointerdown", (ev) => {
     return;
   }
 
-  const cue = cueBallFrom(displayBalls());
+  const cue = currentCue();
   if (cue && isMyTurnAiming() && !roomState.ballInHand) {
-    aimAngle = Math.atan2(pos.y - cue.y, pos.x - cue.x);
-    if (ev.pointerType !== "touch") {
+    const raw = aimFromPointer(cue, pos);
+    if (raw !== null) aimAngle = raw;
+    if (raw !== null && ev.pointerType !== "touch") {
       charging = true;
       chargeStart = performance.now();
       chargePower = 0;
@@ -267,7 +314,7 @@ canvas.addEventListener("pointerup", (ev) => {
   if (charging) {
     charging = false;
     const elapsed = performance.now() - chargeStart;
-    chargePower = clamp(elapsed / 1100, 0, 1);
+    chargePower = clamp(elapsed / CHARGE_MS, 0, 1);
     if (chargePower >= 0.04) {
       doShoot(chargePower);
     }
@@ -281,26 +328,40 @@ $("shootBtn").addEventListener("click", () => {
   if (isMyTurnAiming() && !roomState.ballInHand) doShoot(origPower());
 });
 
-$("powerSlider").addEventListener("input", (ev) => {
-  $("powerFill").style.width = `${ev.target.value}%`;
-  sendAim(true);
+$("powerSlider").addEventListener("input", () => {
+  sendAim();
 });
 
 function nudgeAim(delta) {
   aimAngle += delta;
-  sendAim(true);
+  sendAim();
 }
-$("aimLeft").addEventListener("click", () => nudgeAim(-0.004));
-$("aimRight").addEventListener("click", () => nudgeAim(0.004));
+
+// Hold-to-trim buttons: a slow, repeatable rotation for pixel-perfect aim.
+function bindHold(id, delta) {
+  const el = $(id);
+  let timer = null;
+  const start = (ev) => {
+    ev.preventDefault();
+    nudgeAim(delta);
+    clearInterval(timer);
+    timer = setInterval(() => nudgeAim(delta), 30);
+  };
+  const stop = () => { clearInterval(timer); timer = null; };
+  el.addEventListener("pointerdown", start);
+  for (const type of ["pointerup", "pointerleave", "pointercancel"]) el.addEventListener(type, stop);
+}
+bindHold("aimLeft", -0.0009);
+bindHold("aimRight", 0.0009);
 
 document.addEventListener("keydown", (ev) => {
   const tag = document.activeElement?.tagName;
   if (tag === "INPUT" && document.activeElement.id !== "powerSlider") return;
   if (!roomState) return;
-  if (ev.code === "ArrowLeft") { nudgeAim(ev.shiftKey ? -0.02 : -0.0035); ev.preventDefault(); }
-  else if (ev.code === "ArrowRight") { nudgeAim(ev.shiftKey ? 0.02 : 0.0035); ev.preventDefault(); }
-  else if (ev.code === "ArrowUp") { $("powerSlider").value = clamp(origPower() * 100 + 4, 3, 100); $("powerFill").style.width = `${$("powerSlider").value}%`; ev.preventDefault(); }
-  else if (ev.code === "ArrowDown") { $("powerSlider").value = clamp(origPower() * 100 - 4, 3, 100); $("powerFill").style.width = `${$("powerSlider").value}%`; ev.preventDefault(); }
+  if (ev.code === "ArrowLeft") { nudgeAim(ev.shiftKey ? -0.00012 : -0.0007); ev.preventDefault(); }
+  else if (ev.code === "ArrowRight") { nudgeAim(ev.shiftKey ? 0.00012 : 0.0007); ev.preventDefault(); }
+  else if (ev.code === "ArrowUp") { $("powerSlider").value = clamp(origPower() * 100 + 4, 3, 100); ev.preventDefault(); }
+  else if (ev.code === "ArrowDown") { $("powerSlider").value = clamp(origPower() * 100 - 4, 3, 100); ev.preventDefault(); }
   else if (ev.code === "Space" && !ev.repeat && isMyTurnAiming() && !roomState.ballInHand) {
     charging = true;
     chargeStart = performance.now();
@@ -311,18 +372,16 @@ document.addEventListener("keydown", (ev) => {
 document.addEventListener("keyup", (ev) => {
   if (ev.code === "Space" && charging) {
     charging = false;
-    chargePower = clamp((performance.now() - chargeStart) / 1100, 0, 1);
+    chargePower = clamp((performance.now() - chargeStart) / CHARGE_MS, 0, 1);
     if (chargePower >= 0.04 && isMyTurnAiming()) doShoot(chargePower);
     chargePower = 0;
   }
 });
-// While holding Space/mouse to charge, keep the meter moving.
+// While holding Space/mouse to charge, keep the power moving.
 setInterval(() => {
   if (!charging) return;
-  chargePower = clamp((performance.now() - chargeStart) / 1100, 0, 1);
-  $("powerSlider").value = Math.round(chargePower * 100);
-  $("powerFill").style.width = `${chargePower * 100}%`;
-  sendAim(true);
+  updateCharge();
+  sendAim();
 }, 50);
 
 // ---------- spin pad ----------
@@ -343,7 +402,7 @@ let spinDragging = false;
 spinPad.addEventListener("pointerdown", (ev) => { spinDragging = true; spinPad.setPointerCapture(ev.pointerId); setSpinFromEvent(ev); });
 spinPad.addEventListener("pointermove", (ev) => { if (spinDragging) setSpinFromEvent(ev); });
 spinPad.addEventListener("pointerup", () => { spinDragging = false; });
-$("spinReset").addEventListener("click", () => {
+spinPad.addEventListener("dblclick", () => {
   spin.x = 0; spin.y = 0;
   spinDot.style.left = "50%"; spinDot.style.top = "50%";
 });
@@ -430,91 +489,54 @@ function updateHud(state) {
   $("roomCodeText").textContent = state.code;
   $("waitingCode").textContent = state.code;
   $("waitingOverlay").hidden = state.phase !== "waiting";
+  $("roleBadge").textContent = myRole === "spectator" ? "👀 watching"
+    : mySlot !== null && mySlot !== undefined ? `Player ${mySlot + 1}` : "";
 
-  const banner = $("resultBanner");
-  if (state.lastResult) {
-    banner.hidden = false;
-    banner.textContent = state.lastResult;
-  } else banner.hidden = true;
-
-  // Status line
-  const status = $("statusText");
-  const turnName = state.players[state.turnSlot]?.name;
-  if (state.phase === "waiting") status.textContent = "Waiting for Player 2… ☆";
-  else if (state.phase === "over") status.textContent = `🏆 ${state.players[state.winnerSlot]?.name ?? "Someone"} wins!`;
-  else if (state.phase === "rolling") status.textContent = "Balls rolling…";
-  else if (myRole === "spectator") status.textContent = `${turnName}'s shot — spectating 👀`;
-  else if (state.turnSlot === mySlot) status.textContent = state.ballInHand ? "Ball in hand — click the table to place the cue ball!" : "Your shot! Aim and let it fly ☆";
-  else status.textContent = `${turnName} is aiming…`;
+  // One announcement pill: the server's narration covers results and turns;
+  // ball-in-hand replaces it with the placement instruction when it's yours.
+  const announce = $("announceText");
+  if (state.phase === "aiming" && state.ballInHand && myRole === "player" && state.turnSlot === mySlot) {
+    announce.textContent = "Ball in hand — click the table to place the cue ball ☆";
+  } else if (state.lastResult) {
+    announce.textContent = state.lastResult;
+  } else if (state.phase === "rolling") {
+    announce.textContent = "Balls rolling…";
+  } else if (state.phase === "waiting") {
+    announce.textContent = "Waiting for Player 2… ☆";
+  } else {
+    announce.textContent = "";
+  }
 
   const canShoot = isMyTurnAiming() && !state.ballInHand;
   $("shootBtn").disabled = !canShoot;
   $("rematchBtn").disabled = myRole !== "player";
-  $("controlsHint").textContent = state.phase === "rolling"
-    ? "Balls rolling… watch them scatter! ☆"
-    : myRole === "spectator"
-      ? "You're spectating — chat away and enjoy the show! 👀"
-      : canShoot
-        ? "Move to aim · hold mouse to charge · release to shoot"
-        : state.phase === "aiming" && state.turnSlot === mySlot
-          ? "Ball in hand: click anywhere clear on the cloth to place the cue ball"
-          : "Opponent's turn — watch their cue aim live!";
 
-  // Player cards
-  const wrap = $("playerCards");
-  wrap.innerHTML = "";
+  // Two small chips floating on the table corners: who, what group, how many left.
   for (let slot = 0; slot < 2; slot++) {
+    const chip = $(`chip${slot}`);
     const p = state.players[slot];
-    const card = document.createElement("div");
-    card.className = "player-card"
+    chip.className = "chip " + (slot === 0 ? "chip-l" : "chip-r")
       + (state.phase === "aiming" && state.turnSlot === slot ? " active" : "")
       + (state.phase === "over" && state.winnerSlot === slot ? " winner" : "");
-    let groupText = "Open table — pocket anything but the 8!";
-    if (state.phase === "over" && state.winnerSlot !== null) {
-      groupText = state.winnerSlot === slot ? "Winner! 🏆" : "Good game! ☆";
-    } else if (state.groups[slot] === "solid") groupText = "Solids ●";
-    else if (state.groups[slot] === "stripe") groupText = "Stripes ◐";
-    else if (state.groups[slot]) groupText = state.groups[slot];
-
-    if (p && state.groups[slot] && state.remaining[slot] === 0 && state.phase !== "over") {
-      groupText = "On the 8-ball! ●";
+    if (!p) {
+      chip.textContent = `P${slot + 1} · empty seat`;
+      continue;
     }
-
-    const ballsHtml = (p && state.groups[slot])
-      ? state.balls
-          .filter((b) => ballGroup(b.id) === state.groups[slot])
-          .map((b) => miniBallHtml(b.id, state.pocketed.includes(b.id)))
-          .join("")
-      : (p ? state.balls.filter((b) => b.id === 8).map((b) => miniBallHtml(8, state.pocketed.includes(8))).join("") : "");
-
-    card.innerHTML = `
-      <div class="pc-head">
-        <span class="pc-slot s${slot}">P${slot + 1}</span>
-        <span class="pc-name">${p ? escapeHtml(p.name) : "— empty seat —"}</span>
-        ${p && p.connId === connId ? '<span class="pill ok" style="font-size:11px">you</span>' : ""}
-      </div>
-      <div class="pc-group">${groupText}</div>
-      <div class="pc-balls">${p ? ballsHtml : ""}</div>`;
-    wrap.appendChild(card);
+    let group = "open table";
+    if (state.phase === "over" && state.winnerSlot !== null) {
+      group = state.winnerSlot === slot ? "🏆 winner" : "good game";
+    } else if (state.groups[slot]) {
+      group = state.remaining[slot] === 0
+        ? "on the 8! ●"
+        : `${state.groups[slot]}s · ${state.remaining[slot]} left`;
+    }
+    chip.textContent = `P${slot + 1} ${p.name}${p.connId === connId ? " (you)" : ""} · ${group}`;
   }
-  if (state.spectators.length) {
-    const line = document.createElement("div");
-    line.className = "spec-line";
-    line.textContent = `👀 Spectating: ${state.spectators.join(", ")}`;
-    wrap.appendChild(line);
-  }
-}
 
-function escapeHtml(s) {
-  const d = document.createElement("div");
-  d.textContent = s;
-  return d.innerHTML;
-}
-
-function miniBallHtml(id, gone) {
-  const color = BALL_COLORS[id];
-  const striped = id > 8 ? " striped" : "";
-  return `<span class="mini-ball${striped}${gone ? " gone" : ""}" style="--c:${color};background:${id > 8 ? "#fff" : color}"><span>${id === 8 ? "8" : id}</span></span>`;
+  const specChip = $("specChip");
+  specChip.hidden = state.spectators.length === 0;
+  specChip.textContent = `👀 ${state.spectators.length}`;
+  specChip.title = state.spectators.join(", ");
 }
 
 // ---------- messages ----------
@@ -527,8 +549,10 @@ function handleMessage(msg) {
       roomCode = msg.code;
       $("lobbyView").hidden = true;
       $("gameView").hidden = false;
-      $("roleBadge").textContent = myRole === "spectator" ? "👀 spectator" : `Player ${mySlot + 1}`;
       $("chatLog").innerHTML = "";
+      $("chatDrawer").hidden = true;
+      unread = 0;
+      updateChatBadge();
       chatLine("Sparkle", `Welcome to room ${msg.code}! ${myRole === "spectator" ? "Enjoy the show ☆" : "Good luck!"}`, { system: true });
       lastAimSent = 0;
       break;
@@ -560,13 +584,14 @@ function handleMessage(msg) {
     }
     case "chat": {
       chatLine(msg.name, msg.text, { system: msg.system, slot: msg.slot, role: msg.role });
+      if ($("chatDrawer").hidden) { unread++; updateChatBadge(); }
       break;
     }
     case "notice":
       toast(msg.text);
       break;
     case "pong":
-      $("latency").textContent = `${Math.round(performance.now() - pingAt)} ms`;
+      if (wsOpen) setConnStatus(`connected ☆ ${Math.round(performance.now() - pingAt)}ms`, "ok");
       break;
     case "left": {
       roomState = null;
@@ -575,6 +600,9 @@ function handleMessage(msg) {
       myRole = null; mySlot = null; connId = null; roomCode = null;
       $("gameView").hidden = true;
       $("lobbyView").hidden = false;
+      $("chatDrawer").hidden = true;
+      unread = 0;
+      updateChatBadge();
       loadRooms();
       break;
     }
@@ -589,6 +617,24 @@ $("copyCodeBtn").addEventListener("click", async () => {
 });
 $("leaveBtn").addEventListener("click", () => send({ type: "leave" }));
 $("rematchBtn").addEventListener("click", () => send({ type: "restart" }));
+
+// Chat lives in a drawer so the table gets the whole screen; the toggle
+// button shows an unread count while it's closed.
+let unread = 0;
+function updateChatBadge() {
+  const badge = $("chatBadge");
+  badge.hidden = unread === 0;
+  badge.textContent = unread;
+}
+$("chatToggle").addEventListener("click", () => {
+  const drawer = $("chatDrawer");
+  drawer.hidden = !drawer.hidden;
+  if (!drawer.hidden) {
+    unread = 0;
+    updateChatBadge();
+    $("chatInput").focus();
+  }
+});
 function sendChat() {
   const text = $("chatInput").value.trim();
   if (!text) return;
@@ -891,14 +937,14 @@ function aimGuide(cue, angle, balls) {
 }
 
 function drawCue(cue, angle, power) {
-  const pullback = 14 + power * 52 + (charging ? Math.sin(performance.now() / 60) * 2 * power : 0);
+  const pullback = 12 + power * 48; // steady: the tip sits exactly on the aim line
   const tipDist = BALL_R + 6 + pullback;
   const dx = Math.cos(angle);
   const dy = Math.sin(angle);
   const px = -dy;
   const py = dx;
   const tip = { x: cue.x - dx * tipDist, y: cue.y - dy * tipDist };
-  const butt = { x: cue.x - dx * (tipDist + 340), y: cue.y - dy * (tipDist + 340) };
+  const butt = { x: cue.x - dx * (tipDist + 300), y: cue.y - dy * (tipDist + 300) };
 
   const seg = (from, to, wA, wB, color) => {
     ctx.beginPath();
@@ -945,8 +991,10 @@ function draw() {
     ctx.clearRect(0, 0, TABLE.width, TABLE.height);
     return;
   }
-  const balls = displayBalls();
   const state = roomState;
+  // While aiming, render authoritative positions so the cue, guide and ghost
+  // ball line up pixel-perfectly with where the shot will actually go.
+  const balls = state.phase === "aiming" ? roomState.balls : displayBalls();
 
   drawTable();
 
@@ -1007,14 +1055,5 @@ function draw() {
   canvas.classList.toggle("placing", Boolean(isMyTurnAiming() && state.ballInHand));
 }
 
-function defaultAim() {
-  if (!roomState) return;
-  const cue = cueBallFrom(roomState.balls);
-  const target = legalTargets(roomState, roomState.balls)[0];
-  if (cue?.active && target) aimAngle = Math.atan2(target.y - cue.y, target.x - cue.x);
-}
-setInterval(defaultAim, 4000);
-
 connect();
 requestAnimationFrame(draw);
-$("powerFill").style.width = `${$("powerSlider").value}%`;

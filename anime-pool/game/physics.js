@@ -89,10 +89,11 @@ export function createBalls() {
   return balls;
 }
 
-// Tuneables (table units / second), chosen to feel like fast tournament cloth.
-const ROLL_DECEL = 148; // constant rolling resistance
-const ROLL_DRAG = 0.10; // small velocity-proportional drag
-const STOP_SPEED = 6;
+// Tuneables (table units / second), chosen to feel like fast tournament cloth
+// with balls that keep travelling well after each collision.
+const ROLL_DECEL = 92; // constant rolling resistance
+const ROLL_DRAG = 0.055; // small velocity-proportional drag
+const STOP_SPEED = 3.5;
 const BALL_RESTITUTION = 0.96;
 const RAIL_RESTITUTION = 0.78;
 const MIN_SHOT_SPEED = 320;
