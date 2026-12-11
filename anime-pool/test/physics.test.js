@@ -1,7 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   TABLE, BALL_R, createBalls, stepBalls, allStopped, canPlaceCue, makeBall, strikeCueBall,
-  simulateShot, chooseAutoSpin,
+  simulateShot, chooseAutoSpin, TABLE_STYLES,
 } from "../game/physics.js";
 
 const HEAD_SPOT_FREE = { x: 150, y: 140 };
@@ -198,6 +198,16 @@ describe("rollout & auto-spin", () => {
     expect(a).toEqual(b);
     expect(Math.hypot(a.spinX, a.spinY)).toBeLessThanOrEqual(1);
     expect(Number.isFinite(a.score)).toBe(true);
+  });
+});
+
+describe("table styles", () => {
+  test("style ids are unique and include the classic default", () => {
+    const ids = TABLE_STYLES.map((s) => s.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids[0]).toBe("classic");
+    expect(ids.length).toBeGreaterThanOrEqual(4);
+    for (const s of TABLE_STYLES) expect(s.label).toBeTruthy();
   });
 });
 

@@ -1,6 +1,6 @@
 import {
   TABLE, BALL_R, POCKETS, BALL_COLORS, ballGroup,
-  canPlaceCue, HEAD_SPOT, simulateShot, chooseAutoSpin,
+  canPlaceCue, HEAD_SPOT, simulateShot, chooseAutoSpin, TABLE_STYLES,
 } from "/physics.js";
 
 const $ = (id) => document.getElementById(id);
@@ -191,6 +191,9 @@ let autoSpinTimer = null;
 let touchChargeTimer = null;
 let downPos = null;
 let lastClientX = null;
+let lastClientY = null;
+let fineAim = false; // Shift held: relative micro-steering + magnified inset
+let shiftKeyHeld = false; // keyboard-level Shift (pointer events may lag it)
 
 function isMyTurnAiming() {
   return roomState && myRole === "player" && roomState.phase === "aiming" && roomState.turnSlot === mySlot;
@@ -219,6 +222,42 @@ function lerpAngle(a, b, t) {
 function aimFromPointer(cue, pos) {
   if (Math.hypot(pos.x - cue.x, pos.y - cue.y) < AIM_DEADZONE) return null;
   return Math.atan2(pos.y - cue.y, pos.x - cue.x);
+}
+
+function shortestAngleDiff(a, b) {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+// Full-contact snap: when fine steering brings the aim within ~0.09° of a
+// dead-centre hit on a legal target, lock exactly onto it.
+const SNAP_TOLERANCE = 0.0016;
+function maybeSnapToFullHit() {
+  if (!roomState || !isMyTurnAiming()) return false;
+  const cue = currentCue();
+  if (!cue?.active) return false;
+  for (const b of legalTargets(roomState, roomState.balls)) {
+    const full = Math.atan2(b.y - cue.y, b.x - cue.x);
+    if (Math.abs(shortestAngleDiff(aimAngle, full)) < SNAP_TOLERANCE) {
+      aimAngle = full;
+      return true;
+    }
+  }
+  return false;
+}
+
+// Deviation (degrees) from the nearest legal full-hit line — for the readout.
+function aimDeviation(cue, balls, angle) {
+  if (!roomState) return null;
+  let best = null;
+  for (const b of legalTargets(roomState, balls)) {
+    const full = Math.atan2(b.y - cue.y, b.x - cue.x);
+    const deg = shortestAngleDiff(angle, full) * (180 / Math.PI);
+    if (best === null || Math.abs(deg) < Math.abs(best.deg)) best = { deg, locked: Math.abs(deg) < 0.1 };
+  }
+  return best;
 }
 
 function updateCharge() {
@@ -259,6 +298,11 @@ function canvasPos(ev) {
 canvas.addEventListener("pointermove", (ev) => {
   const pos = canvasPos(ev);
   mouse = { ...pos, inside: true };
+  fineAim = ev.shiftKey || shiftKeyHeld;
+  const prevX = lastClientX;
+  const prevY = lastClientY;
+  lastClientX = ev.clientX;
+  lastClientY = ev.clientY;
   if (!roomState || !isMyTurnAiming() || roomState.ballInHand) return;
 
   // Moving far enough on a touch press cancels the pending charge: that
@@ -270,17 +314,34 @@ canvas.addEventListener("pointermove", (ev) => {
 
   if (charging) {
     // While holding to charge, sideways drag rotates the aim precisely in
-    // proportion to pixels moved (Shift = extra fine). The cursor's absolute
-    // position no longer fights the aim, so the cue stays exactly placed.
-    const sens = ev.shiftKey ? 0.00012 : 0.00085;
-    const dx = lastClientX !== null ? ev.clientX - lastClientX : 0;
+    // proportion to pixels moved. Shift makes it micro-fine and can snap
+    // onto a dead-centre hit. The cursor's absolute position no longer
+    // fights the aim, so the cue stays exactly placed.
+    const sens = ev.shiftKey ? 0.00003 : 0.00085;
+    const dx = prevX !== null ? ev.clientX - prevX : 0;
     aimAngle += dx * sens;
-    lastClientX = ev.clientX;
+    if (ev.shiftKey) maybeSnapToFullHit();
     updateCharge();
     sendAim();
     return;
   }
-  lastClientX = ev.clientX;
+
+  if (ev.shiftKey) {
+    // Precision steering: pointer movement rotates the aim by the drag
+    // component perpendicular to the aim direction — a few ten-thousandths
+    // of a radian per pixel, independent of where the cursor sits. This
+    // (plus the magnified inset) is what makes sub-degree aiming repeatable.
+    if (prevX === null || prevY === null) return;
+    const dx = ev.clientX - prevX;
+    const dy = ev.clientY - prevY;
+    const rx = -Math.sin(aimAngle);
+    const ry = Math.cos(aimAngle);
+    aimAngle += (dx * rx + dy * ry) * 0.00005;
+    maybeSnapToFullHit();
+    sendAim();
+    scheduleAutoSpin();
+    return;
+  }
 
   // Free move: aim follows the pointer direction, smoothed and with a
   // deadzone around the cue ball so tiny wobbles don't swing the cue.
@@ -288,17 +349,21 @@ canvas.addEventListener("pointermove", (ev) => {
   if (!cue?.active) return;
   const raw = aimFromPointer(cue, pos);
   if (raw !== null) {
-    aimAngle = lerpAngle(aimAngle, raw, ev.shiftKey ? 0.08 : 0.45);
+    aimAngle = lerpAngle(aimAngle, raw, 0.45);
     sendAim();
     scheduleAutoSpin();
   }
 });
 
-// Mouse wheel: precise aim trim (Shift = extra fine).
+// Mouse wheel: proportional aim trim (trackpad deltas count fractionally;
+// Shift quarters the step). Snaps to dead-centre contact when close.
 canvas.addEventListener("wheel", (ev) => {
   if (!isMyTurnAiming() || roomState.ballInHand) return;
   ev.preventDefault();
-  aimAngle += Math.sign(ev.deltaY) * (ev.shiftKey ? 0.00012 : 0.0008);
+  fineAim = ev.shiftKey || shiftKeyHeld;
+  const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 120 : 1;
+  aimAngle += ev.deltaY * unit * (ev.shiftKey ? 0.25 : 1) * 0.00003;
+  if (ev.shiftKey) maybeSnapToFullHit();
   sendAim();
   scheduleAutoSpin();
 }, { passive: false });
@@ -322,6 +387,7 @@ canvas.addEventListener("pointerdown", (ev) => {
 
   const cue = currentCue();
   lastClientX = ev.clientX;
+  lastClientY = ev.clientY;
   downPos = pos;
   if (cue && isMyTurnAiming() && !roomState.ballInHand) {
     const raw = aimFromPointer(cue, pos);
@@ -371,6 +437,7 @@ canvas.addEventListener("pointercancel", () => {
 
 function nudgeAim(delta) {
   aimAngle += delta;
+  if (Math.abs(delta) <= 0.0001) maybeSnapToFullHit();
   sendAim();
   scheduleAutoSpin();
 }
@@ -394,11 +461,12 @@ function refreshAutoSpin() {
 }
 
 document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Shift") { shiftKeyHeld = true; fineAim = true; }
   const tag = document.activeElement?.tagName;
   if (tag === "INPUT") return;
   if (!roomState) return;
-  if (ev.code === "ArrowLeft") { nudgeAim(ev.shiftKey ? -0.00012 : -0.0007); ev.preventDefault(); }
-  else if (ev.code === "ArrowRight") { nudgeAim(ev.shiftKey ? 0.00012 : 0.0007); ev.preventDefault(); }
+  if (ev.code === "ArrowLeft") { nudgeAim(ev.shiftKey ? -0.00008 : -0.0007); ev.preventDefault(); }
+  else if (ev.code === "ArrowRight") { nudgeAim(ev.shiftKey ? 0.00008 : 0.0007); ev.preventDefault(); }
   else if (ev.code === "ArrowUp") { manualPower = clamp(manualPower + 0.05, 0.03, 1); scheduleAutoSpin(); ev.preventDefault(); }
   else if (ev.code === "ArrowDown") { manualPower = clamp(manualPower - 0.05, 0.03, 1); scheduleAutoSpin(); ev.preventDefault(); }
   else if (ev.code === "Space" && !ev.repeat && isMyTurnAiming() && !roomState.ballInHand) {
@@ -409,6 +477,7 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 document.addEventListener("keyup", (ev) => {
+  if (ev.key === "Shift") { shiftKeyHeld = false; fineAim = false; }
   if (ev.code === "Space" && charging) {
     charging = false;
     chargePower = clamp((performance.now() - chargeStart) / CHARGE_MS, 0, 1);
@@ -434,9 +503,10 @@ function storeName() {
 }
 $("nameInput").value = localStorage.getItem("sparkleName") || "";
 
+
 $("createBtn").addEventListener("click", () => {
   ensureAudio();
-  send({ type: "create", name: storeName() });
+  send({ type: "create", name: storeName(), style: selectedStyle });
 });
 function joinWith(code, mode) {
   ensureAudio();
@@ -468,7 +538,7 @@ async function loadRooms() {
       card.innerHTML = `
         <div>
           <div class="room-code-big">${r.code}</div>
-          <div class="room-meta">${r.players.join(" vs ") || "—"} · 👀 ${r.spectatorCount} · ${phaseText}</div>
+          <div class="room-meta">${r.players.join(" vs ") || "—"} · 👀 ${r.spectatorCount} · ${phaseText} · ${styleLabel(r.style)}</div>
         </div>`;
       const btns = document.createElement("div");
       btns.style.display = "flex"; btns.style.gap = "8px";
@@ -524,6 +594,7 @@ function updateHud(state) {
   }
 
   $("rematchBtn").disabled = myRole !== "player";
+  $("styleBtn").disabled = myRole !== "player";
 
   // Two small chips floating on the table corners: who, what group, how many left.
   for (let slot = 0; slot < 2; slot++) {
@@ -643,6 +714,11 @@ $("copyCodeBtn").addEventListener("click", async () => {
 });
 $("leaveBtn").addEventListener("click", () => send({ type: "leave" }));
 $("rematchBtn").addEventListener("click", () => send({ type: "restart" }));
+$("styleBtn").addEventListener("click", () => {
+  const cur = STYLE_ORDER.indexOf(roomState?.style);
+  const next = STYLE_ORDER[(cur + 1) % STYLE_ORDER.length] || "classic";
+  send({ type: "setStyle", style: next });
+});
 
 // Chat is docked on the right side of the screen by default (the stage
 // makes room for it); the toggle collapses it and shows an unread count.
@@ -745,14 +821,54 @@ function drawSparkle(x, y, s, alpha, color = "#ffffff") {
   ctx.restore();
 }
 
+// Per-room table styles: colours only (physics is identical for fairness).
+const TABLE_STYLE_DEFS = {
+  classic: { frame: ["#ff8fb5", "#ff5d8f", "#8f7bff"], cushion: ["#ff7ba9", "#e63e73"], cloth: ["#3fd8c2", "#159a92"], sparkle: "#ffffff", sparkleAlpha: 1, pocketTrim: "#ffd23f" },
+  sakura: { frame: ["#ffb7d5", "#ff8fab", "#ff6b9d"], cushion: ["#ffa4c8", "#ff5d8f"], cloth: ["#ffd9ec", "#ff9fc6"], sparkle: "#ffffff", sparkleAlpha: 1.3, pocketTrim: "#ffffff" },
+  galaxy: { frame: ["#5b4bc4", "#8f7bff", "#3f7de0"], cushion: ["#6d5df0", "#4834b8"], cloth: ["#454b8f", "#171a3d"], sparkle: "#cfe8ff", sparkleAlpha: 1.8, pocketTrim: "#9be7ff" },
+  matcha: { frame: ["#b5dd9d", "#6fbf73", "#2e933c"], cushion: ["#8fd08a", "#3f9d4e"], cloth: ["#cdeeb4", "#5cae6e"], sparkle: "#ffffff", sparkleAlpha: 0.9, pocketTrim: "#fff3b0" },
+  soda: { frame: ["#7be0ff", "#5ec8e6", "#8f7bff"], cushion: ["#6fc3ff", "#3f7de0"], cloth: ["#a8ecff", "#35a7d9"], sparkle: "#ffffff", sparkleAlpha: 1.1, pocketTrim: "#ffffff" },
+};
+const STYLE_ORDER = TABLE_STYLES.map((s) => s.id);
+function styleDef() {
+  return TABLE_STYLE_DEFS[roomState?.style] || TABLE_STYLE_DEFS.classic;
+}
+function styleLabel(id) {
+  return TABLE_STYLES.find((s) => s.id === id)?.label || "Classic Teal";
+}
+
+// ---------- table style picker (lobby; built after the style defs) ----------
+let selectedStyle = localStorage.getItem("sparkleStyle") || "classic";
+if (!TABLE_STYLE_DEFS[selectedStyle]) selectedStyle = "classic";
+{
+  const wrap = $("styleSwatches");
+  for (const id of STYLE_ORDER) {
+    const def = TABLE_STYLE_DEFS[id];
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "style-swatch" + (id === selectedStyle ? " selected" : "");
+    btn.dataset.style = id;
+    btn.title = styleLabel(id);
+    btn.setAttribute("aria-label", `Table style: ${styleLabel(id)}`);
+    btn.style.background = `linear-gradient(135deg, ${def.cushion[1]} 0%, ${def.cushion[1]} 48%, ${def.cloth[0]} 52%, ${def.cloth[1]} 100%)`;
+    btn.addEventListener("click", () => {
+      selectedStyle = id;
+      localStorage.setItem("sparkleStyle", id);
+      wrap.querySelectorAll(".style-swatch").forEach((el) => el.classList.toggle("selected", el.dataset.style === id));
+    });
+    wrap.appendChild(btn);
+  }
+}
+
 function drawTable() {
+  const def = styleDef();
   ctx.clearRect(0, 0, TABLE.width, TABLE.height);
 
   // Outer pink/purple rail frame
   const frameGrad = ctx.createLinearGradient(0, 0, TABLE.width, TABLE.height);
-  frameGrad.addColorStop(0, "#ff8fb5");
-  frameGrad.addColorStop(0.5, "#ff5d8f");
-  frameGrad.addColorStop(1, "#8f7bff");
+  frameGrad.addColorStop(0, def.frame[0]);
+  frameGrad.addColorStop(0.5, def.frame[1]);
+  frameGrad.addColorStop(1, def.frame[2]);
   roundRect(2, 2, TABLE.width - 4, TABLE.height - 4, 30);
   ctx.fillStyle = frameGrad;
   ctx.fill();
@@ -763,8 +879,8 @@ function drawTable() {
   // Cushion band
   roundRect(TABLE.left - 26, TABLE.top - 26, (TABLE.right - TABLE.left) + 52, (TABLE.bottom - TABLE.top) + 52, 22);
   const cushionGrad = ctx.createLinearGradient(0, TABLE.top - 26, 0, TABLE.bottom + 26);
-  cushionGrad.addColorStop(0, "#ff7ba9");
-  cushionGrad.addColorStop(1, "#e63e73");
+  cushionGrad.addColorStop(0, def.cushion[0]);
+  cushionGrad.addColorStop(1, def.cushion[1]);
   ctx.fillStyle = cushionGrad;
   ctx.fill();
   ctx.strokeStyle = "rgba(43,36,64,.85)";
@@ -798,8 +914,8 @@ function drawTable() {
     (TABLE.left + TABLE.right) / 2, (TABLE.top + TABLE.bottom) / 2, 60,
     (TABLE.left + TABLE.right) / 2, (TABLE.top + TABLE.bottom) / 2, 620,
   );
-  clothGrad.addColorStop(0, "#3fd8c2");
-  clothGrad.addColorStop(1, "#159a92");
+  clothGrad.addColorStop(0, def.cloth[0]);
+  clothGrad.addColorStop(1, def.cloth[1]);
   ctx.fillStyle = clothGrad;
   ctx.fillRect(TABLE.left, TABLE.top, TABLE.right - TABLE.left, TABLE.bottom - TABLE.top);
   ctx.strokeStyle = "rgba(43,36,64,.9)";
@@ -811,7 +927,7 @@ function drawTable() {
   ctx.beginPath();
   ctx.rect(TABLE.left, TABLE.top, TABLE.right - TABLE.left, TABLE.bottom - TABLE.top);
   ctx.clip();
-  for (const s of SPARKLES) drawSparkle(s.x, s.y, s.s, s.o);
+  for (const s of SPARKLES) drawSparkle(s.x, s.y, s.s, Math.min(1, s.o * def.sparkleAlpha), def.sparkle);
   // Baulk line + spots
   ctx.strokeStyle = "rgba(255,255,255,.4)";
   ctx.lineWidth = 2;
@@ -833,7 +949,7 @@ function drawTable() {
   for (const p of POCKETS) {
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.r + 3, 0, Math.PI * 2);
-    ctx.fillStyle = "#ffd23f";
+    ctx.fillStyle = def.pocketTrim;
     ctx.fill();
     ctx.strokeStyle = "#2b2440";
     ctx.lineWidth = 2.5;
@@ -990,6 +1106,91 @@ function aimGuide(cue, angle, balls, power, spinX, spinY) {
     // Post-contact cue path: bends back on draw, chases on follow.
     strokePath(r.postPath, "#ff8fb5", 3, [6, 5]);
   }
+  return r;
+}
+
+/** Small readout under the cue ball: offset from a dead-centre hit on the
+ *  nearest legal target, in hundredths of a degree (LOCK when snapped). */
+function drawAimReadout(cue, balls, angle) {
+  const dev = aimDeviation(cue, balls, angle);
+  if (!dev) return;
+  const text = dev.locked ? "LOCKED ☆" : `${dev.deg > 0 ? "+" : ""}${dev.deg.toFixed(2)}°`;
+  ctx.save();
+  ctx.font = `800 11px "Baloo 2", sans-serif`;
+  const w = ctx.measureText(text).width + 16;
+  const x = clamp(cue.x - w / 2, TABLE.left + 4, TABLE.right - w - 4);
+  const y = clamp(cue.y + 30, TABLE.top + 20, TABLE.bottom - 8);
+  roundRect(x, y - 13, w, 19, 9);
+  ctx.fillStyle = dev.locked ? "rgba(255,227,241,.95)" : "rgba(255,255,255,.85)";
+  ctx.fill();
+  ctx.strokeStyle = dev.locked ? "#e63e73" : "rgba(43,36,64,.5)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = "#2b2440";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x + w / 2, y - 3);
+  ctx.restore();
+}
+
+/**
+ * Magnified fine-aim inset (shown while Shift is held): the contact area
+ * around the predicted ghost ball, redrawn large so sub-degree alignment
+ * of cue path, ghost ball and target ball is actually visible.
+ */
+function drawFineInset(cue, balls, prediction, angle) {
+  const focus = prediction?.firstHit
+    ? prediction.firstHit.ghost
+    : { x: cue.x + Math.cos(angle) * 90, y: cue.y + Math.sin(angle) * 90 };
+  const viewW = 125;
+  const viewH = 88;
+  const insetW = 215;
+  const insetH = 152;
+  const ix = (TABLE.width - insetW) / 2;
+  const iy = TABLE.top + 18;
+  const def = styleDef();
+
+  ctx.save();
+  roundRect(ix, iy, insetW, insetH, 14);
+  ctx.clip();
+  ctx.fillStyle = def.cloth[1];
+  ctx.fillRect(ix, iy, insetW, insetH);
+  const scale = insetW / viewW;
+  ctx.translate(ix, iy);
+  ctx.scale(scale, scale);
+  ctx.translate(-(focus.x - viewW / 2), -(focus.y - viewH / 2));
+  for (const b of balls) {
+    if (b.active) drawBall(b);
+  }
+  if (prediction) {
+    strokePath(prediction.prePath, "rgba(255,255,255,.95)", 2, [7, 5]);
+    if (prediction.firstHit) {
+      const g = prediction.firstHit.ghost;
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, BALL_R, 0, Math.PI * 2);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  ctx.save();
+  roundRect(ix, iy, insetW, insetH, 14);
+  ctx.strokeStyle = "#e63e73";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.font = `800 11px "Baloo 2", sans-serif`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  const label = "FINE AIM · SHIFT";
+  const tw = ctx.measureText(label).width + 14;
+  roundRect(ix + 8, iy + 8, tw, 18, 9);
+  ctx.fillStyle = "rgba(43,36,64,.85)";
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(label, ix + 15, iy + 17.5);
+  ctx.restore();
 }
 
 /** Load-up feedback drawn on the cloth (there is no power bar any more):
@@ -1134,8 +1335,9 @@ function draw() {
     ? autoSpin
     : remote ? { x: remoteAim.spinX || 0, y: remoteAim.spinY || 0 } : { x: 0, y: 0 };
 
+  let prediction = null;
   if (showAngle !== null && cue) {
-    aimGuide(cue, showAngle, balls, showPower, guideSpin.x, guideSpin.y);
+    prediction = aimGuide(cue, showAngle, balls, showPower, guideSpin.x, guideSpin.y);
   }
 
   for (const b of balls) {
@@ -1162,8 +1364,10 @@ function draw() {
 
   if (showAngle !== null && cue) {
     if (myAim) drawChargeArc(cue);
+    drawAimReadout(cue, balls, showAngle);
     drawAutoSpinIndicator(guideSpin.x, guideSpin.y);
     drawCue(cue, showAngle, showPower, guideSpin.x * BALL_R * 0.78);
+    if (myAim && fineAim) drawFineInset(cue, balls, prediction, showAngle);
   }
 
   canvas.classList.toggle("placing", Boolean(isMyTurnAiming() && state.ballInHand));

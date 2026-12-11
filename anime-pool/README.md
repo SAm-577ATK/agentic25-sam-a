@@ -15,13 +15,18 @@ everyone else who opens the room spectates live.
 
 ## How it plays
 
-- **Aim** with the mouse/finger; **hold** to charge power and release to shoot
-  (or use the power slider + **Shoot!** button). While charging, dragging
-  sideways rotates the aim in proportion to pixels moved — hold `Shift` for
-  extra-fine control, or trim with the mouse wheel / `←` `→` (and hold the
-  little ◀ ▶ buttons). `↑` `↓` adjusts power, holding `Space` charges a shot.
-  The cue, guide and ghost ball are drawn from the server's exact ball
-  positions while aiming, so what you see is where the shot goes.
+- **Aim** with the mouse/finger; **hold** to charge power and release to shoot.
+  While charging, dragging
+  sideways rotates the aim in proportion to pixels moved. Hold `Shift` for
+  precision mode: pointer movement steers by drag perpendicular to the aim
+  at ~0.003°/px, the wheel trims proportionally (trackpads included),
+  `←`/`→` step by thousandths of a degree, a magnified inset shows the
+  ghost-ball contact area enlarged, a readout under the cue ball shows the
+  offset from a dead-centre hit in hundredths of a degree, and fine
+  steering snaps exactly onto dead-centre when within ~0.09°. `↑` `↓`
+  adjusts preview power, holding `Space` charges a shot. The cue, guide
+  and ghost ball are drawn from the server's exact ball positions while
+  aiming, so what you see is where the shot goes.
 - **You never choose spin.** Once your aim settles, an auto-spin scorer
   tries nine candidate strike points, rolls each one out to a full stop,
   and picks the strike whose cue-ball finishing position is best for the
@@ -29,7 +34,11 @@ everyone else who opens the room spectates live.
   central, away from rails/pockets). The server recomputes the identical
   choice at shoot time, so the prediction you see is the shot you get. A
   tiny "AUTO" cue-ball icon on the cloth shows the chosen strike point;
-  the cue stick shifts sideways for side-spin strikes. There is no bottom
+  the cue stick shifts sideways for side-spin strikes. Pick the room's
+  **table style** with the lobby swatches (Classic Teal, Sakura, Galaxy,
+  Matcha, Bubble Soda) when creating a room — seated players can restyle
+  anytime with the 🎨 button; styles are cosmetic (cloth/rail/pocket
+  colours), physics is identical for fairness. There is no bottom
   control bar: holding loads the shot (cue pulls back, a charge arc fills
   around the cue ball), `↑`/`↓` trims preview power. Chat is docked on
   the right (with an emote row — emotes float over the table by the

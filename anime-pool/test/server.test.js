@@ -63,7 +63,7 @@ async function waitFor(c, pred, label, timeout = 30000) {
 describe("multiplayer server", () => {
   test("rooms, seating, spectating, validated shots and restart", async () => {
     const host = await connectClient();
-    send(host, { type: "create", name: "Mika" });
+    send(host, { type: "create", name: "Mika", style: "galaxy" });
     await sleep(300);
     expect(host.welcome?.role).toBe("player");
     expect(host.welcome?.slot).toBe(0);
@@ -85,6 +85,7 @@ describe("multiplayer server", () => {
     expect(spec.welcome?.role).toBe("spectator");
 
     const s0 = await waitFor(host, (s) => s.phase === "aiming", "game start");
+    expect(s0.style).toBe("galaxy"); // room style chosen at creation
     expect(s0.players.map((p) => p?.name)).toEqual(["Mika", "Ren"]);
     expect(s0.spectators).toContain("Sora");
 
@@ -133,6 +134,16 @@ describe("multiplayer server", () => {
     expect(s2.shotCount).toBe(0);
     expect(s2.phase).toBe("aiming");
     expect(s2.turnSlot).toBe(1);
+
+    // Players can restyle the room mid-game; spectators and bad ids cannot.
+    send(guest, { type: "setStyle", style: "sakura" });
+    await sleep(300);
+    expect(lastState(host).style).toBe("sakura");
+    send(spec, { type: "setStyle", style: "matcha" });
+    send(guest, { type: "setStyle", style: "neon" });
+    await sleep(300);
+    expect(lastState(host).style).toBe("sakura");
+    expect(spec.notices.join(" ")).toMatch(/only players/i);
 
     // A player leaving mid-game forfeits.
     send(guest, { type: "leave" });

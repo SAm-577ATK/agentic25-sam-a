@@ -21,6 +21,10 @@
   <section id="lobbyView" class="lobby panel">
     <h1>break, pocket &amp; sparkle! ✦</h1>
     <input id="nameInput" class="text-input" type="text" maxlength="20" placeholder="Your name" aria-label="Your name" autocomplete="nickname" />
+    <div class="style-picker">
+      <span class="style-picker-label">Table style for your room</span>
+      <div id="styleSwatches" class="style-swatches"></div>
+    </div>
     <button id="createBtn" class="btn btn-primary btn-wide">✦ Create a room</button>
     <div class="join-row">
       <input id="codeInput" class="text-input code-input" type="text" maxlength="4" placeholder="CODE" aria-label="Room code" autocomplete="off" />
@@ -28,7 +32,7 @@
       <button id="spectateBtn" class="btn btn-ghost">👀 Watch</button>
     </div>
     <div id="roomList" class="room-list"><p class="hint">Looking for tables…</p></div>
-    <p class="micro-hint">Move to aim · hold to charge, release to shoot · while charging, drag sideways (or hold <b>Shift</b>) for fine aim · spin is auto-picked for position · pocket your group, then the 8! ☆</p>
+    <p class="micro-hint">Move to aim · hold to charge, release to shoot · while charging, drag sideways, or hold <b>Shift</b> for magnified fine aim · spin is auto-picked for position · pocket your group, then the 8! ☆</p>
   </section>
 
   <!-- ============ GAME ============ -->
@@ -41,6 +45,7 @@
       </div>
       <div id="announceText" class="announce">…</div>
       <div class="game-btns">
+        <button id="styleBtn" class="icon-btn" title="Change table style">🎨</button>
         <button id="chatToggle" class="icon-btn wide" title="Chat">💬<span id="chatBadge" class="badge" hidden>0</span></button>
         <button id="rematchBtn" class="text-btn" title="Re-rack (new game)">↻</button>
         <button id="leaveBtn" class="text-btn" title="Leave room">✕</button>

@@ -10,7 +10,7 @@
 import {
   FOOT_SPOT, HEAD_SPOT,
   createBalls, stepBalls, allStopped, canPlaceCue, findFreeSpot,
-  shotSpeedForPower, strikeCueBall, chooseAutoSpin, ballGroup,
+  shotSpeedForPower, strikeCueBall, chooseAutoSpin, ballGroup, TABLE_STYLES,
 } from "./game/physics.js";
 import { evaluateShot, FOUL_TEXT, WIN_TEXT } from "./game/rules.js";
 
@@ -20,6 +20,8 @@ const TICK_MS = 1000 / 60;
 
 const rooms = new Map(); // code -> room
 const EMOTES = new Set(["❤️", "⭐", "😆", "😮", "👏", "🔥", "💯", "🎉", "😭", "💥"]);
+const STYLE_IDS = new Set(TABLE_STYLES.map((s) => s.id));
+const validStyle = (id) => (STYLE_IDS.has(id) ? id : "classic");
 
 const round1 = (n) => Math.round(n * 10) / 10;
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -72,6 +74,7 @@ function publicState(room) {
     groups: room.groups,
     openTable: room.openTable,
     ballInHand: room.ballInHand,
+    style: room.style,
     lastResult: room.lastResult,
     shotCount: room.shotCount,
     players: [0, 1].map((slot) => {
@@ -122,8 +125,9 @@ function newGame(room) {
     : "Waiting for a second player… share the room code!";
 }
 
-function makeRoom(conn) {
+function makeRoom(conn, style = "classic") {
   const room = {
+    style: validStyle(style),
     code: roomCode(),
     members: new Set(),
     spectators: new Set(),
@@ -406,6 +410,7 @@ function roomList() {
     players: r.slots.filter(Boolean).map((c) => c.name),
     spectatorCount: r.spectators.size,
     openSeats: r.slots.filter(Boolean).length < 2,
+    style: r.style,
     createdAt: r.createdAt,
   }));
 }
@@ -458,7 +463,7 @@ const server = Bun.serve({
         case "create": {
           if (conn.room) leaveRoom(conn);
           conn.name = cleanName(msg.name);
-          const room = makeRoom(conn);
+          const room = makeRoom(conn, msg.style);
           joinRoom(conn, room, "player");
           break;
         }
@@ -505,6 +510,19 @@ const server = Bun.serve({
         case "restart":
           handleRestart(conn);
           break;
+        case "setStyle": {
+          const room = conn.room;
+          if (!room) break;
+          if (conn.role !== "player") {
+            notice(conn, "Only players can change the table style.");
+            break;
+          }
+          const style = String(msg.style ?? "");
+          if (!STYLE_IDS.has(style)) break;
+          room.style = style;
+          sendState(room);
+          break;
+        }
         case "emote": {
           const room = conn.room;
           if (!room) break;

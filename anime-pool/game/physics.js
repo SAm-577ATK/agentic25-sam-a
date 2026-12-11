@@ -41,6 +41,16 @@ export const BALL_COLORS = {
   15: "#b23a48",
 };
 
+/** Per-room table styles (visual only — physics is identical for fairness).
+ *  Ids/labels are shared so the server can validate a room's choice. */
+export const TABLE_STYLES = [
+  { id: "classic", label: "Classic Teal" },
+  { id: "sakura", label: "Sakura" },
+  { id: "galaxy", label: "Galaxy" },
+  { id: "matcha", label: "Matcha" },
+  { id: "soda", label: "Bubble Soda" },
+];
+
 export const HEAD_SPOT = { x: TABLE.left + (TABLE.right - TABLE.left) * 0.25, y: (TABLE.top + TABLE.bottom) / 2 };
 export const FOOT_SPOT = { x: TABLE.left + (TABLE.right - TABLE.left) * 0.72, y: (TABLE.top + TABLE.bottom) / 2 };
 
