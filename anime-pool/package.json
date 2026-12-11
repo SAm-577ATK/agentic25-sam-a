@@ -1,0 +1,11 @@
+{
+  "name": "anime-pool",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --hot server.js",
+    "start": "bun server.js",
+    "test": "bun test"
+  }
+}

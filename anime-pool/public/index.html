@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Pocket ☆ Sparkle Pool — Anime Multiplayer Pool</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@600;700;800&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+<div class="bg-stars" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="logo">🎱 <span>Pocket <em>☆</em> Sparkle Pool</span></div>
+  <div class="topbar-right">
+    <span id="connStatus" class="pill">connecting…</span>
+    <span id="latency" class="pill" title="Round-trip time to the server">— ms</span>
+  </div>
+</header>
+
+<main>
+  <!-- ============ LOBBY ============ -->
+  <section id="lobbyView" class="panel lobby">
+    <h1>break, pocket &amp; sparkle! <span class="sparkle">✦</span></h1>
+    <p class="tagline">A super-quick anime 8-ball club. Create a room, share the code, and play — or just spectate the drama.</p>
+
+    <label class="field-label" for="nameInput">Your player name</label>
+    <input id="nameInput" class="text-input" type="text" maxlength="20" placeholder="e.g. Mika ☆" autocomplete="nickname" />
+
+    <div class="lobby-actions">
+      <button id="createBtn" class="btn btn-primary btn-big">✦ Create a room</button>
+    </div>
+
+    <div class="divider"><span>or join a friend</span></div>
+
+    <div class="join-row">
+      <input id="codeInput" class="text-input code-input" type="text" maxlength="4" placeholder="CODE" autocomplete="off" />
+      <button id="joinBtn" class="btn btn-accent">Join as player</button>
+      <button id="spectateBtn" class="btn btn-ghost">👀 Spectate</button>
+    </div>
+
+    <h2 class="rooms-title">Open rooms <span class="hint">(auto-updates)</span></h2>
+    <div id="roomList" class="room-list"><p class="hint">Looking for tables…</p></div>
+
+    <details class="howto">
+      <summary>How to play ☆</summary>
+      <ul>
+        <li><b>Mouse / touch:</b> move to aim — hold &amp; release to charge a shot (or use the power slider + Shoot button).</li>
+        <li><b>← →</b> fine-tune aim, <b>↑ ↓</b> power, <b>hold Space</b> to charge.</li>
+        <li><b>Spin pad:</b> click the cue ball to add follow, draw &amp; side english.</li>
+        <li>Pocket your group (solids or stripes), then the <b>8-ball</b> to win. Early 8 or a foul hands over the turn — scratch and it's <b>ball in hand</b>!</li>
+        <li>Rooms hold 2 players; everyone else spectates live with chat.</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ============ GAME ============ -->
+  <section id="gameView" hidden>
+    <div class="room-bar panel">
+      <div class="room-code">
+        <span class="hint">Room</span>
+        <strong id="roomCodeText">----</strong>
+        <button id="copyCodeBtn" class="btn btn-mini" title="Copy room code">copy</button>
+        <span id="roleBadge" class="pill"></span>
+      </div>
+      <div id="statusText" class="status-text">…</div>
+      <div class="room-bar-btns">
+        <button id="rematchBtn" class="btn btn-accent">↻ Rematch</button>
+        <button id="leaveBtn" class="btn btn-ghost">Leave</button>
+      </div>
+    </div>
+
+    <div class="game-layout">
+      <div class="table-column">
+        <div id="resultBanner" class="result-banner" hidden></div>
+        <div class="table-frame">
+          <canvas id="table" width="2000" height="1080" aria-label="Pool table"></canvas>
+          <div id="waitingOverlay" class="waiting-overlay" hidden>
+            <div class="waiting-card">
+              <div class="big-sparkle">☆</div>
+              <h2>Waiting for Player 2…</h2>
+              <p>Share room code <strong id="waitingCode">----</strong> with a friend!</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="controls panel">
+          <div class="spin-wrap">
+            <div id="spinPad" class="spin-pad" title="Click to set spin (english)">
+              <span class="spin-label top">follow</span>
+              <span class="spin-label bottom">draw</span>
+              <span class="spin-label left">side</span>
+              <span class="spin-label right">side</span>
+              <div id="spinDot" class="spin-dot"></div>
+            </div>
+            <button id="spinReset" class="btn btn-mini">reset spin</button>
+          </div>
+
+          <div class="power-wrap">
+            <label for="powerSlider">Power</label>
+            <input id="powerSlider" type="range" min="3" max="100" value="45" />
+            <div class="power-meter"><div id="powerFill"></div></div>
+            <div class="fine-aim">
+              <button id="aimLeft" class="btn btn-mini" title="Fine aim left">◀</button>
+              <button id="aimRight" class="btn btn-mini" title="Fine aim right">▶</button>
+            </div>
+          </div>
+
+          <button id="shootBtn" class="btn btn-primary btn-big">Shoot! 🎱</button>
+          <p id="controlsHint" class="hint controls-hint">Move to aim · hold mouse to charge · release to shoot</p>
+        </div>
+      </div>
+
+      <aside class="sidebar">
+        <div id="playerCards" class="player-cards"></div>
+        <div class="panel chat-panel">
+          <h3>Chat <span class="hint">☆ spectators welcome</span></h3>
+          <div id="chatLog" class="chat-log"></div>
+          <div class="chat-row">
+            <input id="chatInput" class="text-input" type="text" maxlength="200" placeholder="Say something nice…" />
+            <button id="chatBtn" class="btn btn-accent">Send</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<div id="toasts" class="toasts"></div>
+<footer class="footer">Pocket ☆ Sparkle Pool · server-authoritative physics · made with Bun</footer>
+
+<script type="module" src="/client.js"></script>
+</body>
+</html>
