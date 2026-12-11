@@ -27,6 +27,8 @@ export function evaluateShot(ctx) {
   if (ctx.cuePocketed) reasons.push("scratch");
   if (ctx.firstHitId === null) {
     reasons.push("no-contact");
+  } else if (ctx.firstHitId >= 100) {
+    // Bonus pair-produced particles are neutral: always legal to hit first.
   } else if (ctx.openTable) {
     if (!ctx.isBreak && ctx.firstHitId === 8) reasons.push("eight-first");
   } else if (clearedBefore) {
@@ -58,9 +60,10 @@ export function evaluateShot(ctx) {
     }
   }
 
-  // Group assignment: first non-8 ball pocketed on an open table, no foul.
+  // Group assignment: first non-8 *standard* ball pocketed on an open
+  // table, no foul. Bonus particles (id >= 100) never assign groups.
   let assignment = null;
-  const firstCountable = ctx.pocketedIds.find((id) => id !== 8);
+  const firstCountable = ctx.pocketedIds.find((id) => id !== 8 && id < 100);
   if (ctx.openTable && !foul && firstCountable !== undefined) {
     const g = ballGroup(firstCountable);
     assignment = { [ctx.slot]: g, [other]: g === "solid" ? "stripe" : "solid" };
@@ -68,11 +71,12 @@ export function evaluateShot(ctx) {
 
   // Did the shooter pocket one of "their" balls (continuation)?
   let legalPocket = false;
+  const pocketedBonus = ctx.pocketedIds.some((id) => id >= 100);
   if (!foul && !respotEight) {
     if (ctx.openTable) {
-      legalPocket = firstCountable !== undefined;
+      legalPocket = firstCountable !== undefined || pocketedBonus;
     } else if (myGroup) {
-      legalPocket = ctx.pocketedIds.some((id) => ballGroup(id) === myGroup);
+      legalPocket = pocketedBonus || ctx.pocketedIds.some((id) => ballGroup(id) === myGroup);
     }
   } else if (!foul && respotEight) {
     legalPocket = ctx.pocketedIds.some((id) => id !== 8);

@@ -86,6 +86,8 @@ describe("multiplayer server", () => {
 
     const s0 = await waitFor(host, (s) => s.phase === "aiming", "game start");
     expect(s0.style).toBe("galaxy"); // room style chosen at creation
+    expect(s0.scores).toEqual([0, 0]);
+    expect(s0.balls.find((b) => b.id === 7)?.particle?.symbol).toBe("e⁻");
     expect(s0.players.map((p) => p?.name)).toEqual(["Mika", "Ren"]);
     expect(s0.spectators).toContain("Sora");
 

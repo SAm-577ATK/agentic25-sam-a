@@ -1,7 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   TABLE, BALL_R, createBalls, stepBalls, allStopped, canPlaceCue, makeBall, strikeCueBall,
-  simulateShot, chooseAutoSpin, TABLE_STYLES,
+  simulateShot, chooseAutoSpin, TABLE_STYLES, PARTICLE_INFO, ballGroup,
 } from "../game/physics.js";
 
 const HEAD_SPOT_FREE = { x: 150, y: 140 };
@@ -198,6 +198,52 @@ describe("rollout & auto-spin", () => {
     expect(a).toEqual(b);
     expect(Math.hypot(a.spinX, a.spinY)).toBeLessThanOrEqual(1);
     expect(Number.isFinite(a.score)).toBe(true);
+  });
+});
+
+describe("particles & forces", () => {
+  test("every ball is a Standard Model particle with charge and points", () => {
+    const balls = createBalls();
+    for (const b of balls) expect(b.particle?.symbol).toBeTruthy();
+    expect(PARTICLE_INFO[0]).toMatchObject({ symbol: "γ", charge: 0 });
+    expect(PARTICLE_INFO[1].charge).toBeGreaterThan(0);
+    expect(PARTICLE_INFO[7].charge).toBe(-1);
+    expect(PARTICLE_INFO[101].points).toBeGreaterThan(PARTICLE_INFO[1].points);
+    expect(ballGroup(101)).toBe("bonus");
+  });
+
+  const approachSpeed = (otherId) => {
+    const a = makeBall(7, 150, 270); // electron, charge −1
+    a.vx = 500;
+    const b = makeBall(otherId, 280, 270);
+    run([a, b], 0.25);
+    return a.vx;
+  };
+
+  test("opposite charges attract: electron speeds up toward an up quark", () => {
+    expect(approachSpeed(1)).toBeGreaterThan(approachSpeed(12)); // νₑ neutral baseline
+  });
+
+  test("like charges repel: electron slows approaching a tau", () => {
+    expect(approachSpeed(14)).toBeLessThan(approachSpeed(12));
+  });
+
+  test("a violent collision reports pair production", () => {
+    const cue = makeBall(0, 200, 270);
+    strikeCueBall(cue, 0, 1700, 0, 0);
+    const obj = makeBall(1, 280, 270);
+    const events = run([cue, obj], 0.3);
+    const ev = events.find((e) => e.type === "pairProduction");
+    expect(ev).toBeTruthy();
+    expect(ev.approach).toBeGreaterThanOrEqual(1020);
+  });
+
+  test("a gentle collision does not report pair production", () => {
+    const cue = makeBall(0, 200, 270);
+    cue.vx = 500;
+    const obj = makeBall(1, 280, 270);
+    const events = run([cue, obj], 0.3);
+    expect(events.some((e) => e.type === "pairProduction")).toBe(false);
   });
 });
 

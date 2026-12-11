@@ -8,9 +8,9 @@
 // while balls are moving — which is what makes the netcode this forgiving.
 
 import {
-  FOOT_SPOT, HEAD_SPOT,
-  createBalls, stepBalls, allStopped, canPlaceCue, findFreeSpot,
-  shotSpeedForPower, strikeCueBall, chooseAutoSpin, ballGroup, TABLE_STYLES,
+  TABLE, BALL_R, FOOT_SPOT, HEAD_SPOT,
+  createBalls, stepBalls, allStopped, canPlaceCue, findFreeSpot, makeBall,
+  shotSpeedForPower, strikeCueBall, chooseAutoSpin, ballGroup, TABLE_STYLES, PARTICLE_INFO,
 } from "./game/physics.js";
 import { evaluateShot, FOUL_TEXT, WIN_TEXT } from "./game/rules.js";
 
@@ -75,6 +75,7 @@ function publicState(room) {
     openTable: room.openTable,
     ballInHand: room.ballInHand,
     style: room.style,
+    scores: room.scores,
     lastResult: room.lastResult,
     shotCount: room.shotCount,
     players: [0, 1].map((slot) => {
@@ -92,6 +93,7 @@ function publicState(room) {
       vx: b.active ? Math.round(b.vx) : 0,
       vy: b.active ? Math.round(b.vy) : 0,
       active: b.active,
+      particle: b.particle || null,
     })),
   };
 }
@@ -100,10 +102,11 @@ function publicState(room) {
 // fed to the auto-spin scorer as position-play targets.
 function legalTargetIds(room, slot) {
   const active = room.balls.filter((b) => b.active && b.id !== 0);
+  const bonus = active.filter((b) => b.id >= 100).map((b) => b.id);
   const group = room.groups[slot];
-  if (!group) return active.filter((b) => b.id !== 8 || room.shotCount === 0).map((b) => b.id);
-  if (remainingFor(room, slot) === 0) return active.filter((b) => b.id === 8).map((b) => b.id);
-  return active.filter((b) => ballGroup(b.id) === group).map((b) => b.id);
+  if (!group) return [...active.filter((b) => b.id < 100 && (b.id !== 8 || room.shotCount === 0)).map((b) => b.id), ...bonus];
+  if (remainingFor(room, slot) === 0) return [...active.filter((b) => b.id === 8).map((b) => b.id), ...bonus];
+  return [...active.filter((b) => ballGroup(b.id) === group).map((b) => b.id), ...bonus];
 }
 
 function sendState(room, fx = []) {
@@ -112,6 +115,8 @@ function sendState(room, fx = []) {
 
 function newGame(room) {
   room.balls = createBalls();
+  room.scores = [0, 0];
+  room.nextBonusId = 101;
   room.groups = [null, null];
   room.openTable = true;
   room.winnerSlot = null;
@@ -142,6 +147,8 @@ function makeRoom(conn, style = "classic") {
     ballInHand: false,
     shot: null,
     shotCount: 0,
+    scores: [0, 0],
+    nextBonusId: 101,
     createdAt: Date.now(),
     lastResult: "Waiting for a second player… share the room code!",
   };
@@ -244,6 +251,18 @@ function resolveShot(room) {
   const shooter = playerName(room, shot.slot);
   const parts = [];
   if (shot.miscue) parts.push(`That miscue hurt ${shooter}! 😵`);
+  if (shot.pairMade) parts.push("Pair production! π⁺π⁻ created ✦");
+
+  // Scoring: every pocketed particle carries points (pair-produced mesons
+  // are worth the most). Foul shots score nothing.
+  let points = 0;
+  const pocketNames = shot.pocketed.map((id) => {
+    const b = room.balls.find((x) => x.id === id);
+    const info = b?.particle || PARTICLE_INFO[id];
+    if (info) points += info.points || 0;
+    return info ? info.symbol : `#${id}`;
+  });
+  if (!decision.foul && points > 0) room.scores[shot.slot] += points;
 
   if (decision.assignment) {
     room.groups = [decision.assignment[0], decision.assignment[1]];
@@ -275,8 +294,12 @@ function resolveShot(room) {
       const why = decision.reasons.map((r) => FOUL_TEXT[r]).filter(Boolean).join(" · ");
       parts.push(`${shooter}: foul (${why}). ${playerName(room, decision.nextSlot)} to play${decision.ballInHand ? " — ball in hand!" : "."}`);
     } else if (decision.legalPocket) {
-      const names = shot.pocketed.filter((id) => id !== 8).map((id) => `#${id}`).join(", ");
-      parts.push(`${shooter} pocketed ${names} — shoot again! ☆`);
+      const names = shot.pocketed
+        .map((id, i) => ({ id, name: pocketNames[i] }))
+        .filter((x) => x.id !== 8)
+        .map((x) => x.name)
+        .join(", ");
+      parts.push(`${shooter} pocketed ${names}${points > 0 && !decision.foul ? ` (+${points} pts)` : ""} — shoot again! ☆`);
     } else {
       parts.push(`${playerName(room, decision.nextSlot)} to play.`);
     }
@@ -286,6 +309,35 @@ function resolveShot(room) {
   room.shot = null;
   room.lastResult = parts.join(" ");
   sendState(room, fx);
+}
+
+// Pair production: a high-energy collision reported by the physics may
+// materialise a π⁺π⁻ pair (charge conserved). Capped rarity: at most one
+// pair per shot, at most 4 bonus particles alive, probability grows with
+// collision energy. New particles eject sideways from the impact point.
+function trySpawnPair(room, ev, fx) {
+  if (!room.shot || room.shot.pairMade) return;
+  const activeBonus = room.balls.filter((b) => b.active && b.id >= 100).length;
+  if (activeBonus >= 4) return;
+  const probability = clamp((ev.approach - 1020) / 650, 0.12, 0.7);
+  if (Math.random() > probability) return;
+  room.shot.pairMade = true;
+  const offset = BALL_R * 2 + 3;
+  const ejectSpeed = 380 + Math.min(220, (ev.approach - 1020) * 0.15);
+  for (const sign of [1, -1]) {
+    const id = room.nextBonusId++;
+    const info = sign > 0 ? PARTICLE_INFO[101] : PARTICLE_INFO[102];
+    const ball = makeBall(
+      id,
+      clamp(ev.x + ev.tx * sign * offset, TABLE.left + BALL_R, TABLE.right - BALL_R),
+      clamp(ev.y + ev.ty * sign * offset, TABLE.top + BALL_R, TABLE.bottom - BALL_R),
+    );
+    ball.particle = { ...info };
+    ball.vx = ev.tx * sign * ejectSpeed + ev.nx * sign * 70;
+    ball.vy = ev.ty * sign * ejectSpeed + ev.ny * sign * 70;
+    room.balls.push(ball);
+  }
+  fx.push({ type: "pair" });
 }
 
 function stepRoom(room) {
@@ -309,6 +361,8 @@ function stepRoom(room) {
         if (ev.id === 0) room.shot.cuePocketed = true;
         else room.shot.pocketed.push(ev.id);
       }
+    } else if (ev.type === "pairProduction") {
+      trySpawnPair(room, ev, fx);
     }
   }
   if (strongestHit > 30) fx.push({ type: "ballhit", strength: Math.round(strongestHit) });
@@ -357,6 +411,7 @@ function handleShoot(conn, msg) {
     cuePocketed: false,
     railAfterHit: false,
     miscue: strike.miscue,
+    pairMade: false,
   };
   room.phase = "rolling";
   room.lastResult = strike.miscue ? `${conn.name} miscues it! 😵` : `${conn.name} takes the shot…`;

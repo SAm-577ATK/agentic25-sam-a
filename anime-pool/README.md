@@ -1,7 +1,8 @@
-# Pocket ☆ Sparkle Pool
+# Quark☆Pool — Particle Pocket
 
-A network multiplayer anime-style 8-ball pool game. Two players per room,
-unlimited spectators, and a chatty pink-and-lavender clubhouse vibe.
+A network multiplayer 8-ball pool game where every ball is a Standard
+Model particle. Two players per room, unlimited spectators, docked chat
+with emotes, and a violet/cyan clubhouse vibe.
 
 ## Run it
 
@@ -50,7 +51,10 @@ everyone else who opens the room spectates live.
   pocket-and-continue, fouls for no contact / wrong group / no rail / scratch.
   A scratch gives **ball in hand** (click to place the cue ball). Pocketing
   the 8 early loses; the 8 on the break is re-spotted. **Rematch** re-racks
-  with the break alternating.
+  with the break alternating. Pocketing particles scores points (shown as
+  ★ in the player chips): quarks/leptons by type, and pair-produced
+  π⁺/π⁻ mesons — created by high-energy collisions, worth 5 each — are
+  neutral bonus targets that continue your turn.
 
 ## The physics
 
@@ -68,6 +72,17 @@ server and in the browser:
 - Rolling resistance + light drag bring balls to a genuine stop — tuned so
   balls keep travelling for several seconds after contact (a medium shot
   rolls ~3–4 s); pockets capture by distance to six pocket centres.
+- **Inter-particle forces.** Balls are particles with charges (u,c,t +⅔;
+  d,s −⅓; e⁻ μ⁻ τ⁻ −1; antiquarks opposite; neutrinos/photon/Higgs
+  neutral — the cyan/magenta/grey-dashed ball rings show charge). Opposite
+  charges attract, like charges repel (inverse-square, capped), and
+  quarks/antiquarks/mesons feel a short-range strong attraction inside
+  4 ball radii. Forces act only while particles are actually moving, so
+  resting clusters stay stable. Prediction rollouts include them.
+- **Pair production.** A collision violent enough (approach pace ≥ ~1020
+  units/s) can materialise a π⁺π⁻ pair ejecting sideways from the impact
+  (server-side probability rising with energy, capped at one pair per
+  shot and four bonus particles alive). Pocket them for bonus points.
 - **Spin from strike-point torque + sliding friction.** The cue impulse
   acts at the strike point the auto-spin scorer chose, so torque
   (I = ⅖mR² for a solid sphere) sets the ball's surface spin directly.

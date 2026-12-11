@@ -98,6 +98,23 @@ describe("fouls", () => {
   });
 });
 
+describe("bonus particles", () => {
+  test("pocketing only a bonus particle continues the turn but assigns no groups", () => {
+    const r = evaluateShot({ ...base, firstHitId: 101, pocketedIds: [101] });
+    expect(r.foul).toBe(false);
+    expect(r.assignment).toBeNull();
+    expect(r.nextSlot).toBe(0);
+  });
+
+  test("hitting a bonus particle first is legal even on assigned groups", () => {
+    const r = evaluateShot({
+      ...base, openTable: false, groups: ["solid", "stripe"], remainingBefore: 5,
+      firstHitId: 102,
+    });
+    expect(r.foul).toBe(false);
+  });
+});
+
 describe("break", () => {
   test("8-ball on the break is re-spotted, not a loss", () => {
     const r = evaluateShot({ ...base, isBreak: true, firstHitId: 1, pocketedIds: [8, 9] });

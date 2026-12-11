@@ -57,8 +57,36 @@ export const FOOT_SPOT = { x: TABLE.left + (TABLE.right - TABLE.left) * 0.72, y:
 export function ballGroup(id) {
   if (id === 0) return "cue";
   if (id === 8) return "eight";
+  if (id >= 100) return "bonus"; // pair-produced particles (π⁺/π⁻)
   return id < 8 ? "solid" : "stripe";
 }
+
+/**
+ * Every ball is a Standard Model particle. symbol/charge drive the visuals
+ * and the inter-particle forces; points are awarded when pocketed. The
+ * cue ball is a photon (γ, neutral); the 8 is the Higgs boson (H); ids
+ * 101/102 are charged pions created by pair production.
+ */
+export const PARTICLE_INFO = {
+  0: { symbol: "γ", charge: 0, points: 0, kind: "boson" },
+  1: { symbol: "u", charge: 2 / 3, points: 2, kind: "quark" },
+  2: { symbol: "d", charge: -1 / 3, points: 2, kind: "quark" },
+  3: { symbol: "c", charge: 2 / 3, points: 2, kind: "quark" },
+  4: { symbol: "s", charge: -1 / 3, points: 2, kind: "quark" },
+  5: { symbol: "t", charge: 2 / 3, points: 3, kind: "quark" },
+  6: { symbol: "b", charge: -1 / 3, points: 3, kind: "quark" },
+  7: { symbol: "e⁻", charge: -1, points: 1, kind: "lepton" },
+  8: { symbol: "H", charge: 0, points: 0, kind: "boson" },
+  9: { symbol: "ū", charge: -2 / 3, points: 2, kind: "antiquark" },
+  10: { symbol: "d̄", charge: 1 / 3, points: 2, kind: "antiquark" },
+  11: { symbol: "μ⁻", charge: -1, points: 2, kind: "lepton" },
+  12: { symbol: "νₑ", charge: 0, points: 1, kind: "neutrino" },
+  13: { symbol: "νμ", charge: 0, points: 1, kind: "neutrino" },
+  14: { symbol: "τ⁻", charge: -1, points: 3, kind: "lepton" },
+  15: { symbol: "ντ", charge: 0, points: 1, kind: "neutrino" },
+  101: { symbol: "π⁺", charge: 1, points: 5, kind: "meson" },
+  102: { symbol: "π⁻", charge: -1, points: 5, kind: "meson" },
+};
 
 export function makeBall(id, x, y) {
   return {
@@ -75,6 +103,7 @@ export function makeBall(id, x, y) {
     topX: 0,
     topY: 0,
     english: 0,
+    particle: PARTICLE_INFO[id] ? { ...PARTICLE_INFO[id] } : null,
   };
 }
 
@@ -111,6 +140,11 @@ const RAIL_RESTITUTION = 0.78;
 const SLIDE_DECEL = 1150; // kinetic friction while a ball is sliding (before it grips)
 const SLIDE_GRIP = 2.5; // solid sphere: spin surface velocity closes slip at 5/2 × friction accel
 const SPIN_DECAY = 0.55; // per-second bleed of yaw (english) spin
+const EM_STRENGTH = 150000; // electromagnetic coupling between charges
+const EM_MAX_ACCEL = 350; // cap so close approaches stay controllable
+const STRONG_RANGE = BALL_R * 4; // residual strong force reach (quarks only)
+const STRONG_FORCE = 40; // short-range quark attraction at contact
+const PAIR_PRODUCTION_MIN_APPROACH = 1020; // collision pace that can create particles
 const MIN_SHOT_SPEED = 320;
 const MAX_SHOT_SPEED = 1750;
 
@@ -370,6 +404,76 @@ function collidePair(a, b, events, iteration) {
     }
 
     events.push({ type: "ballhit", a: a.id, b: b.id, strength: approach });
+
+    // Pair production: a sufficiently violent collision has the energy to
+    // materialise a particle/antiparticle pair. The physics layer only
+    // reports the event (position, tangent, pace) — the server decides
+    // spawn caps/probability and adds the new balls between ticks.
+    if (approach >= PAIR_PRODUCTION_MIN_APPROACH) {
+      events.push({
+        type: "pairProduction",
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+        nx, ny, tx: -ny, ty: nx,
+        approach,
+      });
+    }
+  }
+}
+
+const isQuarkish = (b) =>
+  b.particle && (b.particle.kind === "quark" || b.particle.kind === "antiquark" || b.particle.kind === "meson");
+
+/**
+ * Inter-particle forces, applied once per substep before collisions:
+ *  - Electromagnetic: opposite charges attract, like charges repel
+ *    (F ∝ q₁q₂/d², capped). Neutrinos, the photon and the Higgs are neutral.
+ *  - Residual strong force: quarks/antiquarks/mesons attract at short
+ *    range (< 4R), like the nuclear force between hadrons — strongest at
+ *    contact, vanishing beyond range and stronger inside a meson.
+ * Forces only act while at least one particle is moving briskly, so a
+ * resting rack/cluster is never destabilised by them.
+ */
+function applyInterParticleForces(balls, h) {
+  const accX = new Array(balls.length).fill(0);
+  const accY = new Array(balls.length).fill(0);
+  for (let i = 0; i < balls.length; i++) {
+    const a = balls[i];
+    if (!a.active) continue;
+    for (let j = i + 1; j < balls.length; j++) {
+      const b = balls[j];
+      if (!b.active) continue;
+      if (Math.max(Math.hypot(a.vx, a.vy), Math.hypot(b.vx, b.vy)) < 40) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy);
+      const qa = a.particle?.charge ?? 0;
+      const qb = b.particle?.charge ?? 0;
+      const charged = qa !== 0 && qb !== 0;
+      const strong = isQuarkish(a) && isQuarkish(b) && dist < STRONG_RANGE;
+      if ((!charged && !strong) || dist > 240) continue;
+      const ux = dx / dist;
+      const uy = dy / dist;
+      // Signed accel on a along +u (a→b): EM repulsion is −u·(C·q₁q₂/d²),
+      // strong attraction is +u·s.
+      let f = 0;
+      if (charged) {
+        const clampedDist = Math.max(dist, 18);
+        f -= Math.min(EM_MAX_ACCEL, Math.max(-EM_MAX_ACCEL, (EM_STRENGTH * qa * qb) / (clampedDist * clampedDist)));
+      }
+      if (strong) {
+        const mesonBoost = a.particle.kind === "meson" || b.particle.kind === "meson" ? 1.4 : 1;
+        f += (1 - dist / STRONG_RANGE) * STRONG_FORCE * mesonBoost;
+      }
+      accX[i] += ux * f;
+      accY[i] += uy * f;
+      accX[j] -= ux * f;
+      accY[j] -= uy * f;
+    }
+  }
+  for (let i = 0; i < balls.length; i++) {
+    balls[i].vx += accX[i] * h;
+    balls[i].vy += accY[i] * h;
   }
 }
 
@@ -405,6 +509,7 @@ export function stepBalls(balls, dt, events = []) {
   const h = dt / substeps;
   for (let s = 0; s < substeps; s++) {
     for (const b of balls) stepBall(b, h, events);
+    applyInterParticleForces(balls, h);
     // Iterative velocity solver (3 passes), then one separation pass.
     for (let iter = 0; iter < 3; iter++) {
       for (let i = 0; i < balls.length; i++) {

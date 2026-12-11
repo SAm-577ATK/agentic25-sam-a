@@ -1,6 +1,6 @@
 import {
   TABLE, BALL_R, POCKETS, BALL_COLORS, ballGroup,
-  canPlaceCue, HEAD_SPOT, simulateShot, chooseAutoSpin, TABLE_STYLES,
+  canPlaceCue, HEAD_SPOT, simulateShot, chooseAutoSpin, TABLE_STYLES, PARTICLE_INFO,
 } from "/physics.js";
 
 const $ = (id) => document.getElementById(id);
@@ -131,6 +131,9 @@ function playFx(fxList) {
     } else if (fx.type === "miscue") {
       blip(170, 55, 0.14, 0.22, "square");
       blip(900, 300, 0.05, 0.1, "square", 0.02);
+    } else if (fx.type === "pair") {
+      blip(1200, 1900, 0.12, 0.14, "sine");
+      blip(600, 950, 0.16, 0.1, "sine", 0.05);
     } else if (fx.type === "rack") {
       for (let i = 0; i < 5; i++) blip(1500 + i * 150, 600, 0.04, 0.12, "square", i * 0.05);
     }
@@ -500,7 +503,7 @@ let lastPhase = null;
 function updateHud(state) {
   const key = JSON.stringify([
     state.phase, state.turnSlot, state.groups, state.pocketed, state.ballInHand,
-    state.winnerSlot, state.players.map((p) => p?.name), state.spectators, state.lastResult, state.openTable,
+    state.winnerSlot, state.players.map((p) => p?.name), state.spectators, state.lastResult, state.openTable, state.scores, state.style,
   ]);
   if (key === lastHudKey) return;
   lastHudKey = key;
@@ -548,7 +551,8 @@ function updateHud(state) {
         ? "on the 8! ●"
         : `${state.groups[slot]}s · ${state.remaining[slot]} left`;
     }
-    chip.textContent = `P${slot + 1} ${p.name}${p.connId === connId ? " (you)" : ""} · ${group}`;
+    const score = state.scores?.[slot] ? ` · ★${state.scores[slot]}` : "";
+    chip.textContent = `P${slot + 1} ${p.name}${p.connId === connId ? " (you)" : ""} · ${group}${score}`;
   }
 
   const specChip = $("specChip");
@@ -900,7 +904,8 @@ function drawTable() {
 function drawBall(b) {
   const { x, y } = b;
   const r = BALL_R;
-  const color = BALL_COLORS[b.id];
+  const part = b.particle || PARTICLE_INFO[b.id] || null;
+  const color = b.id >= 100 ? (part?.charge > 0 ? "#ff8c42" : "#9b5de5") : BALL_COLORS[b.id];
 
   // Shadow
   ctx.beginPath();
@@ -919,14 +924,19 @@ function drawBall(b) {
     g.addColorStop(1, "#d9d4e8");
     ctx.fillStyle = g;
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
-    // cute pink melee dots on the cue ball
-    ctx.fillStyle = "#ff5d8f";
-    for (const [dx, dy] of [[-4, 3], [4, 5], [1, -5]]) {
+    // The cue ball is a photon: γ glyph with a soft violet glow of dots.
+    ctx.fillStyle = "#7c5cff";
+    for (const [dx, dy] of [[-5, 4], [5, 5], [1, -6]]) {
       ctx.beginPath();
-      ctx.arc(x + dx, y + dy, 1.4, 0, Math.PI * 2);
+      ctx.arc(x + dx, y + dy, 1.3, 0, Math.PI * 2);
       ctx.fill();
     }
-  } else if (b.id > 8) {
+    ctx.font = `800 ${r * 0.95}px "Baloo 2", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#5b3df0";
+    ctx.fillText("γ", x, y + 0.5);
+  } else if (b.id > 8 && b.id < 100) {
     // striped
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
@@ -950,10 +960,11 @@ function drawBall(b) {
     ctx.fillStyle = "#ffffff";
     ctx.fill();
     ctx.fillStyle = "#2b2440";
-    ctx.font = `800 ${r * 0.72}px "Baloo 2", sans-serif`;
+    const sym = part?.symbol || String(b.id);
+    ctx.font = `800 ${sym.length <= 1 ? r * 0.85 : r * 0.62}px "Baloo 2", sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(String(b.id), x, y + 0.5);
+    ctx.fillText(sym, x, y + 0.5);
     if (b.id === 8) {
       // tiny sparkle on the 8-ball's shoulder
       drawSparkle(x + r * 0.55, y - r * 0.6, 2.4, 0.9, "#ffd23f");
@@ -961,12 +972,29 @@ function drawBall(b) {
   }
   ctx.restore();
 
-  // Outline + gloss
+  // Charge ring + gloss: cyan = positive charge, magenta = negative,
+  // dashed grey = neutral; bonus mesons get a thick gold ring (big points).
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
-  ctx.strokeStyle = "rgba(43,36,64,.75)";
-  ctx.lineWidth = 1.6;
+  if (b.id >= 100) {
+    ctx.strokeStyle = "#ffd23f";
+    ctx.lineWidth = 3;
+  } else if (b.id === 8) {
+    ctx.strokeStyle = "#ffd23f";
+    ctx.lineWidth = 2.5;
+  } else if (part && part.charge > 0) {
+    ctx.strokeStyle = "#35c4e8";
+    ctx.lineWidth = 2;
+  } else if (part && part.charge < 0) {
+    ctx.strokeStyle = "#ff5d8f";
+    ctx.lineWidth = 2;
+  } else {
+    ctx.strokeStyle = "rgba(43,36,64,.65)";
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([4, 3]);
+  }
   ctx.stroke();
+  ctx.setLineDash([]);
   ctx.beginPath();
   ctx.ellipse(x - r * 0.38, y - r * 0.48, r * 0.26, r * 0.15, -0.6, 0, Math.PI * 2);
   ctx.fillStyle = "rgba(255,255,255,.65)";
