@@ -191,9 +191,6 @@ let autoSpinTimer = null;
 let touchChargeTimer = null;
 let downPos = null;
 let lastClientX = null;
-let lastClientY = null;
-let fineAim = false; // Shift held: relative micro-steering + magnified inset
-let shiftKeyHeld = false; // keyboard-level Shift (pointer events may lag it)
 
 function isMyTurnAiming() {
   return roomState && myRole === "player" && roomState.phase === "aiming" && roomState.turnSlot === mySlot;
@@ -222,42 +219,6 @@ function lerpAngle(a, b, t) {
 function aimFromPointer(cue, pos) {
   if (Math.hypot(pos.x - cue.x, pos.y - cue.y) < AIM_DEADZONE) return null;
   return Math.atan2(pos.y - cue.y, pos.x - cue.x);
-}
-
-function shortestAngleDiff(a, b) {
-  let d = (a - b) % (Math.PI * 2);
-  if (d > Math.PI) d -= Math.PI * 2;
-  if (d < -Math.PI) d += Math.PI * 2;
-  return d;
-}
-
-// Full-contact snap: when fine steering brings the aim within ~0.09° of a
-// dead-centre hit on a legal target, lock exactly onto it.
-const SNAP_TOLERANCE = 0.0016;
-function maybeSnapToFullHit() {
-  if (!roomState || !isMyTurnAiming()) return false;
-  const cue = currentCue();
-  if (!cue?.active) return false;
-  for (const b of legalTargets(roomState, roomState.balls)) {
-    const full = Math.atan2(b.y - cue.y, b.x - cue.x);
-    if (Math.abs(shortestAngleDiff(aimAngle, full)) < SNAP_TOLERANCE) {
-      aimAngle = full;
-      return true;
-    }
-  }
-  return false;
-}
-
-// Deviation (degrees) from the nearest legal full-hit line — for the readout.
-function aimDeviation(cue, balls, angle) {
-  if (!roomState) return null;
-  let best = null;
-  for (const b of legalTargets(roomState, balls)) {
-    const full = Math.atan2(b.y - cue.y, b.x - cue.x);
-    const deg = shortestAngleDiff(angle, full) * (180 / Math.PI);
-    if (best === null || Math.abs(deg) < Math.abs(best.deg)) best = { deg, locked: Math.abs(deg) < 0.1 };
-  }
-  return best;
 }
 
 function updateCharge() {
@@ -298,11 +259,8 @@ function canvasPos(ev) {
 canvas.addEventListener("pointermove", (ev) => {
   const pos = canvasPos(ev);
   mouse = { ...pos, inside: true };
-  fineAim = ev.shiftKey || shiftKeyHeld;
   const prevX = lastClientX;
-  const prevY = lastClientY;
   lastClientX = ev.clientX;
-  lastClientY = ev.clientY;
   if (!roomState || !isMyTurnAiming() || roomState.ballInHand) return;
 
   // Moving far enough on a touch press cancels the pending charge: that
@@ -313,57 +271,36 @@ canvas.addEventListener("pointermove", (ev) => {
   }
 
   if (charging) {
-    // While holding to charge, sideways drag rotates the aim precisely in
-    // proportion to pixels moved. Shift makes it micro-fine and can snap
-    // onto a dead-centre hit. The cursor's absolute position no longer
-    // fights the aim, so the cue stays exactly placed.
-    const sens = ev.shiftKey ? 0.00003 : 0.00085;
+    // While holding to charge, sideways drag rotates the aim in proportion
+    // to pixels moved. Holding Shift makes every movement smaller.
+    const sens = ev.shiftKey ? 0.00012 : 0.00085;
     const dx = prevX !== null ? ev.clientX - prevX : 0;
     aimAngle += dx * sens;
-    if (ev.shiftKey) maybeSnapToFullHit();
     updateCharge();
     sendAim();
     return;
   }
 
-  if (ev.shiftKey) {
-    // Precision steering: pointer movement rotates the aim by the drag
-    // component perpendicular to the aim direction — a few ten-thousandths
-    // of a radian per pixel, independent of where the cursor sits. This
-    // (plus the magnified inset) is what makes sub-degree aiming repeatable.
-    if (prevX === null || prevY === null) return;
-    const dx = ev.clientX - prevX;
-    const dy = ev.clientY - prevY;
-    const rx = -Math.sin(aimAngle);
-    const ry = Math.cos(aimAngle);
-    aimAngle += (dx * rx + dy * ry) * 0.00005;
-    maybeSnapToFullHit();
-    sendAim();
-    scheduleAutoSpin();
-    return;
-  }
-
   // Free move: aim follows the pointer direction, smoothed and with a
   // deadzone around the cue ball so tiny wobbles don't swing the cue.
+  // Holding Shift shrinks how far the aim moves per cursor movement.
   const cue = currentCue();
   if (!cue?.active) return;
   const raw = aimFromPointer(cue, pos);
   if (raw !== null) {
-    aimAngle = lerpAngle(aimAngle, raw, 0.45);
+    aimAngle = lerpAngle(aimAngle, raw, ev.shiftKey ? 0.05 : 0.45);
     sendAim();
     scheduleAutoSpin();
   }
 });
 
 // Mouse wheel: proportional aim trim (trackpad deltas count fractionally;
-// Shift quarters the step). Snaps to dead-centre contact when close.
+// Shift makes each movement smaller).
 canvas.addEventListener("wheel", (ev) => {
   if (!isMyTurnAiming() || roomState.ballInHand) return;
   ev.preventDefault();
-  fineAim = ev.shiftKey || shiftKeyHeld;
   const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 120 : 1;
   aimAngle += ev.deltaY * unit * (ev.shiftKey ? 0.25 : 1) * 0.00003;
-  if (ev.shiftKey) maybeSnapToFullHit();
   sendAim();
   scheduleAutoSpin();
 }, { passive: false });
@@ -387,7 +324,6 @@ canvas.addEventListener("pointerdown", (ev) => {
 
   const cue = currentCue();
   lastClientX = ev.clientX;
-  lastClientY = ev.clientY;
   downPos = pos;
   if (cue && isMyTurnAiming() && !roomState.ballInHand) {
     const raw = aimFromPointer(cue, pos);
@@ -437,7 +373,6 @@ canvas.addEventListener("pointercancel", () => {
 
 function nudgeAim(delta) {
   aimAngle += delta;
-  if (Math.abs(delta) <= 0.0001) maybeSnapToFullHit();
   sendAim();
   scheduleAutoSpin();
 }
@@ -461,7 +396,6 @@ function refreshAutoSpin() {
 }
 
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Shift") { shiftKeyHeld = true; fineAim = true; }
   const tag = document.activeElement?.tagName;
   if (tag === "INPUT") return;
   if (!roomState) return;
@@ -477,7 +411,6 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 document.addEventListener("keyup", (ev) => {
-  if (ev.key === "Shift") { shiftKeyHeld = false; fineAim = false; }
   if (ev.code === "Space" && charging) {
     charging = false;
     chargePower = clamp((performance.now() - chargeStart) / CHARGE_MS, 0, 1);
@@ -1109,90 +1042,6 @@ function aimGuide(cue, angle, balls, power, spinX, spinY) {
   return r;
 }
 
-/** Small readout under the cue ball: offset from a dead-centre hit on the
- *  nearest legal target, in hundredths of a degree (LOCK when snapped). */
-function drawAimReadout(cue, balls, angle) {
-  const dev = aimDeviation(cue, balls, angle);
-  if (!dev) return;
-  const text = dev.locked ? "LOCKED ☆" : `${dev.deg > 0 ? "+" : ""}${dev.deg.toFixed(2)}°`;
-  ctx.save();
-  ctx.font = `800 11px "Baloo 2", sans-serif`;
-  const w = ctx.measureText(text).width + 16;
-  const x = clamp(cue.x - w / 2, TABLE.left + 4, TABLE.right - w - 4);
-  const y = clamp(cue.y + 30, TABLE.top + 20, TABLE.bottom - 8);
-  roundRect(x, y - 13, w, 19, 9);
-  ctx.fillStyle = dev.locked ? "rgba(255,227,241,.95)" : "rgba(255,255,255,.85)";
-  ctx.fill();
-  ctx.strokeStyle = dev.locked ? "#e63e73" : "rgba(43,36,64,.5)";
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  ctx.fillStyle = "#2b2440";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x + w / 2, y - 3);
-  ctx.restore();
-}
-
-/**
- * Magnified fine-aim inset (shown while Shift is held): the contact area
- * around the predicted ghost ball, redrawn large so sub-degree alignment
- * of cue path, ghost ball and target ball is actually visible.
- */
-function drawFineInset(cue, balls, prediction, angle) {
-  const focus = prediction?.firstHit
-    ? prediction.firstHit.ghost
-    : { x: cue.x + Math.cos(angle) * 90, y: cue.y + Math.sin(angle) * 90 };
-  const viewW = 125;
-  const viewH = 88;
-  const insetW = 215;
-  const insetH = 152;
-  const ix = (TABLE.width - insetW) / 2;
-  const iy = TABLE.top + 18;
-  const def = styleDef();
-
-  ctx.save();
-  roundRect(ix, iy, insetW, insetH, 14);
-  ctx.clip();
-  ctx.fillStyle = def.cloth[1];
-  ctx.fillRect(ix, iy, insetW, insetH);
-  const scale = insetW / viewW;
-  ctx.translate(ix, iy);
-  ctx.scale(scale, scale);
-  ctx.translate(-(focus.x - viewW / 2), -(focus.y - viewH / 2));
-  for (const b of balls) {
-    if (b.active) drawBall(b);
-  }
-  if (prediction) {
-    strokePath(prediction.prePath, "rgba(255,255,255,.95)", 2, [7, 5]);
-    if (prediction.firstHit) {
-      const g = prediction.firstHit.ghost;
-      ctx.beginPath();
-      ctx.arc(g.x, g.y, BALL_R, 0, Math.PI * 2);
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
-
-  ctx.save();
-  roundRect(ix, iy, insetW, insetH, 14);
-  ctx.strokeStyle = "#e63e73";
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.font = `800 11px "Baloo 2", sans-serif`;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  const label = "FINE AIM · SHIFT";
-  const tw = ctx.measureText(label).width + 14;
-  roundRect(ix + 8, iy + 8, tw, 18, 9);
-  ctx.fillStyle = "rgba(43,36,64,.85)";
-  ctx.fill();
-  ctx.fillStyle = "#ffffff";
-  ctx.fillText(label, ix + 15, iy + 17.5);
-  ctx.restore();
-}
-
 /** Load-up feedback drawn on the cloth (there is no power bar any more):
  *  an arc around the cue ball that fills as charge builds, warming in colour. */
 function drawChargeArc(cue) {
@@ -1335,9 +1184,8 @@ function draw() {
     ? autoSpin
     : remote ? { x: remoteAim.spinX || 0, y: remoteAim.spinY || 0 } : { x: 0, y: 0 };
 
-  let prediction = null;
   if (showAngle !== null && cue) {
-    prediction = aimGuide(cue, showAngle, balls, showPower, guideSpin.x, guideSpin.y);
+    aimGuide(cue, showAngle, balls, showPower, guideSpin.x, guideSpin.y);
   }
 
   for (const b of balls) {
@@ -1364,10 +1212,8 @@ function draw() {
 
   if (showAngle !== null && cue) {
     if (myAim) drawChargeArc(cue);
-    drawAimReadout(cue, balls, showAngle);
     drawAutoSpinIndicator(guideSpin.x, guideSpin.y);
     drawCue(cue, showAngle, showPower, guideSpin.x * BALL_R * 0.78);
-    if (myAim && fineAim) drawFineInset(cue, balls, prediction, showAngle);
   }
 
   canvas.classList.toggle("placing", Boolean(isMyTurnAiming() && state.ballInHand));

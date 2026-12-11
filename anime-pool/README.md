@@ -17,14 +17,11 @@ everyone else who opens the room spectates live.
 
 - **Aim** with the mouse/finger; **hold** to charge power and release to shoot.
   While charging, dragging
-  sideways rotates the aim in proportion to pixels moved. Hold `Shift` for
-  precision mode: pointer movement steers by drag perpendicular to the aim
-  at ~0.003°/px, the wheel trims proportionally (trackpads included),
-  `←`/`→` step by thousandths of a degree, a magnified inset shows the
-  ghost-ball contact area enlarged, a readout under the cue ball shows the
-  offset from a dead-centre hit in hundredths of a degree, and fine
-  steering snaps exactly onto dead-centre when within ~0.09°. `↑` `↓`
-  adjusts preview power, holding `Space` charges a shot. The cue, guide
+  sideways rotates the aim in proportion to pixels moved. Holding `Shift`
+  simply makes every input move the aim less: free-move tracking slows,
+  charge-drag sensitivity drops ~7×, the wheel step quarters, and arrow
+  keys step by thousandths of a degree. `↑` `↓` adjusts preview power,
+  holding `Space` charges a shot. The cue, guide
   and ghost ball are drawn from the server's exact ball positions while
   aiming, so what you see is where the shot goes.
 - **You never choose spin.** Once your aim settles, an auto-spin scorer
