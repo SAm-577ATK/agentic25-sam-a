@@ -58,11 +58,13 @@ export function makeBall(id, x, y) {
     vx: 0,
     vy: 0,
     active: true,
-    // Cue-ball spin ("english"): spinX = side spin (-1..1),
-    // spinY = top/follow (+) / draw/back-spin (-).
-    spinX: 0,
-    spinY: 0,
-    spinApplied: false,
+    // Angular state. topX/topY = surface velocity at the top of the ball due
+    // to spin; the ball rolls without slipping when (topX, topY) == (vx, vy),
+    // and slides (with kinetic friction) otherwise. english = yaw spin about
+    // the vertical axis (side spin from striking off-centre), in rad/s.
+    topX: 0,
+    topY: 0,
+    english: 0,
   };
 }
 
@@ -96,12 +98,67 @@ const ROLL_DRAG = 0.055; // small velocity-proportional drag
 const STOP_SPEED = 3.5;
 const BALL_RESTITUTION = 0.96;
 const RAIL_RESTITUTION = 0.78;
+const SLIDE_DECEL = 1150; // kinetic friction while a ball is sliding (before it grips)
+const SLIDE_GRIP = 2.5; // solid sphere: spin surface velocity closes slip at 5/2 × friction accel
+const SPIN_DECAY = 0.55; // per-second bleed of yaw (english) spin
 const MIN_SHOT_SPEED = 320;
 const MAX_SHOT_SPEED = 1750;
 
 export function shotSpeedForPower(power) {
   const p = Math.min(1, Math.max(0, power));
   return MIN_SHOT_SPEED + p * (MAX_SHOT_SPEED - MIN_SHOT_SPEED);
+}
+
+/**
+ * Strike the cue ball at a chosen point on its surface — the way spin is
+ * really calculated. spinX/spinY (-1..1) are the tip contact point relative
+ * to centre (spinY + = struck above centre = follow, − = draw); the real
+ * contact point can only reach ~0.78R before the tip slips off.
+ *
+ * The cue impulse J acts at that offset point, so:
+ *  - centre velocity comes from J (minus a small efficiency loss that grows
+ *    with offset, as a glancing hit transfers less pace), and
+ *  - torque τ = r × J spins the ball: with moment of inertia I = ⅖mR² the
+ *    top-spin surface speed is v · (offset / ⅖R) — up to ~1.95×v at full
+ *    follow/draw — and side offset becomes vertical-axis (yaw) english.
+ * Cloth friction then converts that spin into translation during the brief
+ * sliding phase (see stepBall), which is why draw/follow depend on how far
+ * the cue ball travels before contact.
+ *
+ * The pad rim maps to 0.78R — about the furthest a tip can strike before
+ * it starts catching an edge. Beyond ~0.74R the strike is "strained": pace
+ * leaks away and the ball squirts increasingly sideways (deterministic, so
+ * client prediction matches the server exactly). A truly extreme strike
+ * (offset beyond the ball's safe face) is flagged as a miscue.
+ */
+export function strikeCueBall(ball, angle, speed, spinX = 0, spinY = 0) {
+  const sx = Math.min(1, Math.max(-1, spinX));
+  const sy = Math.min(1, Math.max(-1, spinY));
+  const padMag = Math.hypot(sx, sy);
+  const sideOffset = sx * 0.78; // in ball radii
+  const vertOffset = sy * 0.78;
+  const offMag = Math.hypot(sideOffset, vertOffset);
+
+  const excess = Math.max(0, offMag - 0.74);
+  const miscue = excess > 0.045;
+  const unitX = padMag > 1e-6 ? sx / padMag : 0;
+  const unitY = padMag > 1e-6 ? sy / padMag : 0;
+  const deflect = excess * (unitX * 0.9 + unitY * 0.35);
+  const efficiency = (1 - 0.25 * offMag * offMag) * (excess > 0 ? Math.max(0.35, 1 - excess * 1.8) : 1);
+
+  const dirAngle = angle + deflect;
+  const ux = Math.cos(dirAngle);
+  const uy = Math.sin(dirAngle);
+  const v = speed * efficiency;
+  ball.vx = ux * v;
+  ball.vy = uy * v;
+
+  const topAlong = v * (vertOffset / 0.4);
+  ball.topX = ux * topAlong;
+  ball.topY = uy * topAlong;
+  ball.english = (sideOffset / 0.4) * (v / BALL_R);
+
+  return { miscue, deflect, efficiency, speed: v };
 }
 
 export function allStopped(balls) {
@@ -116,20 +173,53 @@ function stepBall(b, h, events) {
   if (!b.active) return;
   let speed = speedOf(b);
   if (speed > 0) {
+    // Rolling resistance (always acting).
     const next = speed - (ROLL_DECEL + ROLL_DRAG * speed) * h;
     if (next <= STOP_SPEED) {
       b.vx = 0;
       b.vy = 0;
+      b.topX = 0;
+      b.topY = 0;
+      b.english = 0;
       speed = 0;
     } else {
       const scale = next / speed;
       b.vx *= scale;
       b.vy *= scale;
     }
-    // Spin bleeds off gradually while the ball rolls.
-    const decay = Math.exp(-0.7 * h);
-    b.spinX *= decay;
-    b.spinY *= decay;
+  }
+  if (speed > 0) {
+    // Sliding friction. The contact point's ground velocity is slip = v − top:
+    // friction opposes slip, accelerating the centre, while its torque spins
+    // the surface velocity toward rolling (5/2× the friction accel for a
+    // solid sphere). This grip phase is what turns draw into backward pull
+    // and follow into forward chase after the cue ball hits an object ball,
+    // and why spin applied over a long distance has mostly converted to
+    // plain rolling by the time it arrives.
+    const slipX = b.vx - b.topX;
+    const slipY = b.vy - b.topY;
+    const slipMag = Math.hypot(slipX, slipY);
+    if (slipMag > 2) {
+      const ax = (-SLIDE_DECEL * slipX) / slipMag;
+      const ay = (-SLIDE_DECEL * slipY) / slipMag;
+      b.vx += ax * h;
+      b.vy += ay * h;
+      b.topX += -SLIDE_GRIP * ax * h;
+      b.topY += -SLIDE_GRIP * ay * h;
+    } else {
+      b.topX = b.vx;
+      b.topY = b.vy;
+    }
+    b.english *= Math.exp(-SPIN_DECAY * h);
+    speed = speedOf(b);
+    if (speed <= STOP_SPEED) {
+      b.vx = 0;
+      b.vy = 0;
+      b.topX = 0;
+      b.topY = 0;
+      b.english = 0;
+      speed = 0;
+    }
   }
   if (speed === 0) return;
 
@@ -144,8 +234,9 @@ function stepBall(b, h, events) {
       b.active = false;
       b.vx = 0;
       b.vy = 0;
-      b.spinX = 0;
-      b.spinY = 0;
+      b.topX = 0;
+      b.topY = 0;
+      b.english = 0;
       events.push({ type: "pocket", id: b.id, pocket: p.name });
       return;
     }
@@ -155,31 +246,47 @@ function stepBall(b, h, events) {
     if (normalSpeed > 25) events.push({ type: "rail", id: b.id, strength: normalSpeed });
   };
 
+  // Cushion rebound: reflect velocity and spin, bleed tangential speed to
+  // cushion friction, and let yaw (english) grip the cushion and kick the
+  // ball sideways — the classic running/reverse english off a rail.
+  const englishKick = () => {
+    const kick = b.english * BALL_R * 0.045;
+    b.english *= 0.55;
+    return kick;
+  };
   if (b.x < TABLE.left + BALL_R) {
     b.x = TABLE.left + BALL_R;
     railHit(Math.abs(b.vx));
     b.vx = -b.vx * RAIL_RESTITUTION;
     b.vy *= 0.94;
-    if (b.id === 0) { b.vy += b.spinX * 40; b.spinX *= 0.55; }
+    b.topX = -b.topX;
+    b.topY *= 0.94;
+    b.vy += englishKick();
   } else if (b.x > TABLE.right - BALL_R) {
     b.x = TABLE.right - BALL_R;
     railHit(Math.abs(b.vx));
     b.vx = -b.vx * RAIL_RESTITUTION;
     b.vy *= 0.94;
-    if (b.id === 0) { b.vy += b.spinX * 40; b.spinX *= 0.55; }
+    b.topX = -b.topX;
+    b.topY *= 0.94;
+    b.vy += englishKick();
   }
   if (b.y < TABLE.top + BALL_R) {
     b.y = TABLE.top + BALL_R;
     railHit(Math.abs(b.vy));
     b.vy = -b.vy * RAIL_RESTITUTION;
     b.vx *= 0.94;
-    if (b.id === 0) { b.vx += b.spinX * 40; b.spinX *= 0.55; }
+    b.topY = -b.topY;
+    b.topX *= 0.94;
+    b.vx += englishKick();
   } else if (b.y > TABLE.bottom - BALL_R) {
     b.y = TABLE.bottom - BALL_R;
     railHit(Math.abs(b.vy));
     b.vy = -b.vy * RAIL_RESTITUTION;
     b.vx *= 0.94;
-    if (b.id === 0) { b.vx += b.spinX * 40; b.spinX *= 0.55; }
+    b.topY = -b.topY;
+    b.topX *= 0.94;
+    b.vx += englishKick();
   }
 }
 
@@ -227,21 +334,22 @@ function collidePair(a, b, events) {
   b.vx += tx * vt * 0.012;
   b.vy += ty * vt * 0.012;
 
-  // Striking with english: top spin follows through the object ball,
-  // back-spin draws the cue ball back, side spin kicks it sideways.
-  if (cue && !cue.spinApplied && (cue.spinX !== 0 || cue.spinY !== 0)) {
+  // Spin at contact: angular momentum is (mostly) untouched by the normal
+  // impulse, so top/back-spin survives proportionally and cloth friction
+  // converts it over the following inches — follow chases through, draw
+  // pulls back. Yaw (english) adds a small sideways throw right at contact
+  // and is largely spent there.
+  if (cue) {
     const preSpeed = Math.hypot(cuePreVx, cuePreVy);
-    if (preSpeed > 0) {
-      const ux = cuePreVx / preSpeed;
-      const uy = cuePreVy / preSpeed;
-      cue.vx += ux * cue.spinY * approach * 0.42 + -uy * cue.spinX * approach * 0.17;
-      cue.vy += uy * cue.spinY * approach * 0.42 + ux * cue.spinX * approach * 0.17;
+    if (preSpeed > 0 && cue.english !== 0) {
+      const rx = -cuePreVy / preSpeed;
+      const ry = cuePreVx / preSpeed;
+      cue.vx += rx * cue.english * BALL_R * 0.01;
+      cue.vy += ry * cue.english * BALL_R * 0.01;
+      cue.english *= 0.4;
     }
-    cue.spinApplied = true;
-    cue.spinY = 0;
-    cue.spinX *= 0.35;
-  } else if (cue) {
-    cue.spinApplied = true;
+    cue.topX *= 0.85;
+    cue.topY *= 0.85;
   }
 
   events.push({ type: "ballhit", a: a.id, b: b.id, strength: approach });

@@ -1,6 +1,6 @@
 import {
   TABLE, BALL_R, POCKETS, BALL_COLORS, ballGroup,
-  canPlaceCue, HEAD_SPOT,
+  canPlaceCue, HEAD_SPOT, makeBall, stepBalls, strikeCueBall, shotSpeedForPower, allStopped,
 } from "/physics.js";
 
 const $ = (id) => document.getElementById(id);
@@ -128,6 +128,9 @@ function playFx(fxList) {
       blip(1318, 1568, 0.12, 0.07, "sine", 0.09);
     } else if (fx.type === "place") {
       blip(880, 660, 0.06, 0.12, "sine");
+    } else if (fx.type === "miscue") {
+      blip(170, 55, 0.14, 0.22, "square");
+      blip(900, 300, 0.05, 0.1, "square", 0.02);
     } else if (fx.type === "rack") {
       for (let i = 0; i < 5; i++) blip(1500 + i * 150, 600, 0.04, 0.12, "square", i * 0.05);
     }
@@ -304,7 +307,7 @@ canvas.addEventListener("pointerdown", (ev) => {
       charging = true;
       chargeStart = performance.now();
       chargePower = 0;
-      canvas.setPointerCapture(ev.pointerId);
+      try { canvas.setPointerCapture(ev.pointerId); } catch { /* synthetic pointers */ }
       sendAim(true);
     }
   }
@@ -397,14 +400,17 @@ function setSpinFromEvent(ev) {
   spin.y = Math.round(-dy * 100) / 100; // up on the pad = follow (top spin)
   spinDot.style.left = `${50 + spin.x * 38}%`;
   spinDot.style.top = `${50 - spin.y * 38}%`;
+  // Near the rim the strike is strained: pace leaks and the ball squirts.
+  spinPad.classList.toggle("danger", Math.hypot(spin.x, spin.y) > 0.95);
 }
 let spinDragging = false;
-spinPad.addEventListener("pointerdown", (ev) => { spinDragging = true; spinPad.setPointerCapture(ev.pointerId); setSpinFromEvent(ev); });
+spinPad.addEventListener("pointerdown", (ev) => { spinDragging = true; try { spinPad.setPointerCapture(ev.pointerId); } catch { /* synthetic pointers */ } setSpinFromEvent(ev); });
 spinPad.addEventListener("pointermove", (ev) => { if (spinDragging) setSpinFromEvent(ev); });
 spinPad.addEventListener("pointerup", () => { spinDragging = false; });
 spinPad.addEventListener("dblclick", () => {
   spin.x = 0; spin.y = 0;
   spinDot.style.left = "50%"; spinDot.style.top = "50%";
+  spinPad.classList.remove("danger");
 });
 
 // ---------- lobby ----------
@@ -550,9 +556,10 @@ function handleMessage(msg) {
       $("lobbyView").hidden = true;
       $("gameView").hidden = false;
       $("chatLog").innerHTML = "";
-      $("chatDrawer").hidden = true;
+      $("chatDrawer").hidden = false; // chat is docked on the right by default
       unread = 0;
       updateChatBadge();
+      syncChatLayout();
       chatLine("Sparkle", `Welcome to room ${msg.code}! ${myRole === "spectator" ? "Enjoy the show ☆" : "Good luck!"}`, { system: true });
       lastAimSent = 0;
       break;
@@ -582,6 +589,12 @@ function handleMessage(msg) {
       remoteAim = { ...msg, at: performance.now() };
       break;
     }
+    case "emote": {
+      showEmote(msg);
+      chatLine(msg.name, msg.emote, { slot: msg.slot, role: msg.role });
+      if ($("chatDrawer").hidden) { unread++; updateChatBadge(); }
+      break;
+    }
     case "chat": {
       chatLine(msg.name, msg.text, { system: msg.system, slot: msg.slot, role: msg.role });
       if ($("chatDrawer").hidden) { unread++; updateChatBadge(); }
@@ -603,6 +616,7 @@ function handleMessage(msg) {
       $("chatDrawer").hidden = true;
       unread = 0;
       updateChatBadge();
+      syncChatLayout();
       loadRooms();
       break;
     }
@@ -618,23 +632,67 @@ $("copyCodeBtn").addEventListener("click", async () => {
 $("leaveBtn").addEventListener("click", () => send({ type: "leave" }));
 $("rematchBtn").addEventListener("click", () => send({ type: "restart" }));
 
-// Chat lives in a drawer so the table gets the whole screen; the toggle
-// button shows an unread count while it's closed.
+// Chat is docked on the right side of the screen by default (the stage
+// makes room for it); the toggle collapses it and shows an unread count.
 let unread = 0;
 function updateChatBadge() {
   const badge = $("chatBadge");
   badge.hidden = unread === 0;
   badge.textContent = unread;
 }
+function syncChatLayout() {
+  document.body.classList.toggle("chat-open", !$("chatDrawer").hidden);
+}
 $("chatToggle").addEventListener("click", () => {
   const drawer = $("chatDrawer");
   drawer.hidden = !drawer.hidden;
+  syncChatLayout();
   if (!drawer.hidden) {
     unread = 0;
     updateChatBadge();
     $("chatInput").focus();
   }
 });
+
+// ---------- emotes ----------
+const EMOTES = ["❤️", "⭐", "😆", "😮", "👏", "🔥", "💯", "🎉", "😭", "💥"];
+{
+  const row = $("emoteRow");
+  for (const emote of EMOTES) {
+    const btn = document.createElement("button");
+    btn.className = "emote-btn";
+    btn.type = "button";
+    btn.textContent = emote;
+    btn.title = `Send ${emote}`;
+    btn.addEventListener("click", () => {
+      ensureAudio();
+      send({ type: "emote", emote });
+    });
+    row.appendChild(btn);
+  }
+}
+
+function showEmote({ name, slot, emote }) {
+  const layer = $("emoteLayer");
+  if (!layer) return;
+  const el = document.createElement("div");
+  el.className = "emote-float";
+  el.textContent = emote;
+  let x, y;
+  if (slot === 0) { x = 11; y = 23; }
+  else if (slot === 1) { x = 82; y = 23; }
+  else {
+    let h = 7;
+    for (const ch of String(name || "?")) h = (h * 31 + ch.charCodeAt(0)) % 997;
+    x = 38 + (h % 24);
+    y = 9 + (h % 8);
+  }
+  el.style.left = `${x}%`;
+  el.style.top = `${y}%`;
+  layer.appendChild(el);
+  setTimeout(() => el.remove(), 1950);
+  blip(880, 1320, 0.12, 0.06, "sine");
+}
 function sendChat() {
   const text = $("chatInput").value.trim();
   if (!text) return;
@@ -854,97 +912,138 @@ function drawBall(b) {
   ctx.fill();
 }
 
-/** Raycast the aim against balls/rails to draw the guide + ghost ball. */
-function aimGuide(cue, angle, balls) {
-  const dx = Math.cos(angle);
-  const dy = Math.sin(angle);
-  let tHit = Infinity;
-  let hitBall = null;
+/**
+ * Shot prediction by rollout: clone the table, strike the cue ball with the
+ * exact server strike calculation, and step the real physics forward.
+ * Because it uses the same simulation as the server, the guide accounts for
+ * sliding/grip, draw & follow after contact, cushion rebounds on the way,
+ * miscue squirt at extreme strike points — everything. Results are cached
+ * per (positions, angle, power, spin) so a steady aim costs nothing.
+ */
+const ROLLOUT_DT = 1 / 120;
+const ROLLOUT_MAX_STEPS = 220; // ~1.8 s of simulation
+const ROLLOUT_POST_STEPS = 70; // ~0.6 s of cue-ball path after first contact
+let rolloutCache = { key: null, result: null };
 
-  for (const b of balls) {
-    if (!b.active || b.id === 0) continue;
-    const rx = b.x - cue.x;
-    const ry = b.y - cue.y;
-    const t = rx * dx + ry * dy;
-    if (t < 0) continue;
-    const perpSq = rx * rx + ry * ry - t * t;
-    const minDist = BALL_R * 2;
-    if (perpSq > minDist * minDist) continue;
-    const along = t - Math.sqrt(minDist * minDist - perpSq);
-    if (along > 0 && along < tHit) { tHit = along; hitBall = b; }
+function predictShot(angle, power, spinX, spinY, balls) {
+  const key = [
+    angle.toFixed(4), power.toFixed(3), spinX, spinY,
+    balls.filter((b) => b.active).map((b) => `${b.id}:${b.x.toFixed(0)},${b.y.toFixed(0)}`).join(";"),
+  ].join("|");
+  if (rolloutCache.key === key) return rolloutCache.result;
+
+  const sim = balls.filter((b) => b.active).map((b) => makeBall(b.id, b.x, b.y));
+  const simCue = sim.find((b) => b.id === 0);
+  if (!simCue) return { prePath: [], postPath: null, firstHit: null };
+  strikeCueBall(simCue, angle, shotSpeedForPower(power), spinX, spinY);
+
+  const prePath = [{ x: simCue.x, y: simCue.y }];
+  let postPath = null;
+  let firstHit = null;
+  let hitStep = -1;
+
+  for (let step = 0; step < ROLLOUT_MAX_STEPS; step++) {
+    const events = [];
+    stepBalls(sim, ROLLOUT_DT, events);
+
+    if (!firstHit) {
+      const hitEvent = events.find((e) => e.type === "ballhit" && (e.a === 0 || e.b === 0));
+      if (hitEvent) {
+        const oid = hitEvent.a === 0 ? hitEvent.b : hitEvent.a;
+        const ob = sim.find((b) => b.id === oid);
+        const osp = Math.hypot(ob.vx, ob.vy);
+        firstHit = {
+          id: oid,
+          ghost: { x: simCue.x, y: simCue.y },
+          objDir: osp > 0 ? { x: ob.vx / osp, y: ob.vy / osp } : { x: Math.cos(angle), y: Math.sin(angle) },
+          objSpeed: osp,
+        };
+        hitStep = step;
+        postPath = [{ x: simCue.x, y: simCue.y }];
+        prePath.push({ x: simCue.x, y: simCue.y });
+      }
+    }
+
+    (firstHit ? postPath : prePath).push({ x: simCue.x, y: simCue.y });
+
+    if (!simCue.active) break; // cue ball pocketed
+    if (firstHit) {
+      const secondContact = step > hitStep
+        && events.some((e) => e.type === "ballhit" && (e.a === 0 || e.b === 0));
+      if (secondContact) break;
+      if (events.some((e) => e.type === "rail" && e.id === 0)) break;
+      if (step - hitStep > ROLLOUT_POST_STEPS) break;
+    }
+    if (allStopped(sim)) break;
   }
 
-  // distance to cushion along the ray
-  let tRail = Infinity;
-  if (dx > 0.0001) tRail = Math.min(tRail, (TABLE.right - BALL_R - cue.x) / dx);
-  if (dx < -0.0001) tRail = Math.min(tRail, (TABLE.left + BALL_R - cue.x) / dx);
-  if (dy > 0.0001) tRail = Math.min(tRail, (TABLE.bottom - BALL_R - cue.y) / dy);
-  if (dy < -0.0001) tRail = Math.min(tRail, (TABLE.top + BALL_R - cue.y) / dy);
+  const result = { prePath, postPath, firstHit };
+  rolloutCache = { key, result };
+  return result;
+}
 
-  const endT = Math.min(tHit, tRail);
-  const end = { x: cue.x + dx * endT, y: cue.y + dy * endT };
-
+function strokePath(path, color, width, dash) {
+  if (!path || path.length < 2) return;
   ctx.save();
-  ctx.strokeStyle = "rgba(255,255,255,.9)";
-  ctx.lineWidth = 2.5;
-  ctx.setLineDash([9, 7]);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.setLineDash(dash);
+  ctx.lineJoin = "round";
   ctx.beginPath();
-  ctx.moveTo(cue.x + dx * (BALL_R + 3), cue.y + dy * (BALL_R + 3));
-  ctx.lineTo(end.x, end.y);
+  path.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
   ctx.stroke();
-  ctx.setLineDash([]);
+  ctx.restore();
+}
 
-  if (hitBall && tHit !== Infinity) {
-    const gx = cue.x + dx * tHit;
-    const gy = cue.y + dy * tHit;
-    // ghost ball
+/** Draw the rollout prediction: cue path, ghost ball, object-ball line,
+ *  and the cue ball's true follow-through curve after contact. */
+function aimGuide(cue, angle, balls, power, spinX, spinY) {
+  const r = predictShot(angle, power, spinX, spinY, balls);
+  strokePath(r.prePath, "rgba(255,255,255,.92)", 2.5, [9, 7]);
+
+  if (r.firstHit) {
+    const { ghost, objDir, objSpeed, id } = r.firstHit;
+    ctx.save();
     ctx.beginPath();
-    ctx.arc(gx, gy, BALL_R, 0, Math.PI * 2);
+    ctx.arc(ghost.x, ghost.y, BALL_R, 0, Math.PI * 2);
     ctx.strokeStyle = "rgba(255,255,255,.95)";
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.fillStyle = "rgba(255,255,255,.18)";
     ctx.fill();
+    ctx.restore();
 
-    // object-ball direction
-    let ox = hitBall.x - gx;
-    let oy = hitBall.y - gy;
-    const olen = Math.hypot(ox, oy) || 1;
-    ox /= olen; oy /= olen;
-    ctx.strokeStyle = "#ffd23f";
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.moveTo(hitBall.x + ox * (BALL_R + 2), hitBall.y + oy * (BALL_R + 2));
-    ctx.lineTo(hitBall.x + ox * (BALL_R + 38), hitBall.y + oy * (BALL_R + 38));
-    ctx.stroke();
-
-    // cue-ball deflection (tangent line)
-    const dot = dx * ox + dy * oy;
-    let tx = dx - ox * dot;
-    let ty = dy - oy * dot;
-    const tlen = Math.hypot(tx, ty);
-    if (tlen > 0.08) {
-      tx /= tlen; ty /= tlen;
-      ctx.strokeStyle = "#ff8fb5";
-      ctx.lineWidth = 3;
+    const ob = balls.find((b) => b.id === id);
+    if (ob) {
+      const len = clamp(objSpeed * 0.09, 24, 85);
+      ctx.save();
+      ctx.strokeStyle = "#ffd23f";
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.moveTo(gx + tx * (BALL_R + 2), gy + ty * (BALL_R + 2));
-      ctx.lineTo(gx + tx * (BALL_R + 26), gy + ty * (BALL_R + 26));
+      ctx.moveTo(ob.x + objDir.x * (BALL_R + 2), ob.y + objDir.y * (BALL_R + 2));
+      ctx.lineTo(ob.x + objDir.x * (BALL_R + len), ob.y + objDir.y * (BALL_R + len));
       ctx.stroke();
+      ctx.restore();
     }
+
+    // Post-contact cue path: bends back on draw, chases on follow.
+    strokePath(r.postPath, "#ff8fb5", 3, [6, 5]);
   }
-  ctx.restore();
 }
 
-function drawCue(cue, angle, power) {
+function drawCue(cue, angle, power, sideOffset = 0) {
   const pullback = 12 + power * 48; // steady: the tip sits exactly on the aim line
   const tipDist = BALL_R + 6 + pullback;
   const dx = Math.cos(angle);
   const dy = Math.sin(angle);
-  const px = -dy;
+  const px = -dy; // shooter's right-hand perpendicular
   const py = dx;
-  const tip = { x: cue.x - dx * tipDist, y: cue.y - dy * tipDist };
-  const butt = { x: cue.x - dx * (tipDist + 300), y: cue.y - dy * (tipDist + 300) };
+  // The stick line shifts sideways by the strike-point offset, so side
+  // english visibly aims off-centre (vertical offset is out-of-plane).
+  const ox = cue.x + px * sideOffset;
+  const oy = cue.y + py * sideOffset;
+  const tip = { x: ox - dx * tipDist, y: oy - dy * tipDist };
+  const butt = { x: ox - dx * (tipDist + 300), y: oy - dy * (tipDist + 300) };
 
   const seg = (from, to, wA, wB, color) => {
     ctx.beginPath();
@@ -1023,7 +1122,9 @@ function draw() {
   const showPower = myAim ? (charging ? chargePower : origPower()) : remote ? remoteAim.power : 0;
 
   if (showAngle !== null && cue) {
-    aimGuide(cue, showAngle, balls);
+    // Our own spin prediction; opponents' spin isn't broadcast, so show the
+    // stun path for remote aim.
+    aimGuide(cue, showAngle, balls, showPower, myAim ? spin.x : 0, myAim ? spin.y : 0);
   }
 
   for (const b of balls) {
@@ -1049,11 +1150,16 @@ function draw() {
   }
 
   if (showAngle !== null && cue) {
-    drawCue(cue, showAngle, showPower);
+    drawCue(cue, showAngle, showPower, myAim ? spin.x * BALL_R * 0.78 : 0);
   }
 
   canvas.classList.toggle("placing", Boolean(isMyTurnAiming() && state.ballInHand));
 }
+
+// On small screens chat starts collapsed (bottom sheet via the 💬 button);
+// on desktop it is docked open on the right.
+if (window.matchMedia("(max-width: 1023px)").matches) $("chatDrawer").hidden = true;
+syncChatLayout();
 
 connect();
 requestAnimationFrame(draw);

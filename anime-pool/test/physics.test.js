@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import {
-  TABLE, BALL_R, createBalls, stepBalls, allStopped, canPlaceCue, makeBall,
+  TABLE, BALL_R, createBalls, stepBalls, allStopped, canPlaceCue, makeBall, strikeCueBall,
 } from "../game/physics.js";
 
 const HEAD_SPOT_FREE = { x: 150, y: 140 };
@@ -47,8 +47,7 @@ describe("collisions", () => {
 
   test("draw (back-spin) pulls the cue ball back after contact", () => {
     const cue = makeBall(0, 200, 270);
-    cue.vx = 700;
-    cue.spinY = -1;
+    strikeCueBall(cue, 0, 700, 0, -1); // struck low: back-spin
     const obj = makeBall(1, 245, 270);
     run([cue, obj], 0.25);
     // Object ball flies forward, cue ball comes back toward the shooter.
@@ -58,12 +57,53 @@ describe("collisions", () => {
 
   test("follow (top-spin) pushes the cue ball through after contact", () => {
     const cue = makeBall(0, 200, 270);
-    cue.vx = 700;
-    cue.spinY = 1;
+    strikeCueBall(cue, 0, 700, 0, 1); // struck high: top-spin
     const obj = makeBall(1, 245, 270);
     run([cue, obj], 0.2);
     expect(obj.vx).toBeGreaterThan(300);
     expect(cue.vx).toBeGreaterThan(120);
+  });
+});
+
+describe("strike point & spin conversion", () => {
+  test("centre strike starts sliding, then grips into rolling", () => {
+    const cue = makeBall(0, 200, 270);
+    const info = strikeCueBall(cue, 0, 800, 0, 0);
+    expect(info.miscue).toBe(false);
+    expect(cue.topX).toBe(0); // no spin yet: pure slide until friction grips
+    run([cue], 0.5);
+    // After the slide phase the surface speed matches the centre speed.
+    expect(Math.abs(cue.topX - cue.vx)).toBeLessThan(60);
+    expect(cue.vx).toBeGreaterThan(300);
+  });
+
+  test("long draw shot grips to rolling before it arrives", () => {
+    const cue = makeBall(0, 150, 270);
+    strikeCueBall(cue, 0, 900, 0, -1);
+    expect(cue.topX).toBeLessThan(-800); // strong back-spin at strike
+    run([cue], 0.8);
+    // Most back-spin has converted to rolling over the long travel.
+    expect(Math.abs(cue.topX - cue.vx)).toBeLessThan(150);
+  });
+
+  test("extreme strike point miscues: squirts sideways and loses pace", () => {
+    const cue = makeBall(0, 300, 270);
+    const info = strikeCueBall(cue, 0, 900, 1, 1);
+    expect(info.miscue).toBe(true);
+    const speed = Math.hypot(cue.vx, cue.vy);
+    expect(speed).toBeLessThan(320); // most pace lost
+    expect(Math.atan2(cue.vy, cue.vx)).toBeGreaterThan(0.25); // squirted off line
+  });
+
+  test("side english kicks the cue ball off a cushion", () => {
+    const plain = makeBall(0, TABLE.right - 40, 270);
+    plain.vx = 600;
+    plain.topX = 600;
+    const english = makeBall(0, TABLE.right - 40, 270);
+    strikeCueBall(english, 0, 600, 1, 0);
+    run([plain], 0.25);
+    run([english], 0.25);
+    expect(english.vy).toBeGreaterThan(plain.vy + 15);
   });
 });
 

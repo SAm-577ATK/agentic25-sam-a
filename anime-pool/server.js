@@ -10,7 +10,7 @@
 import {
   FOOT_SPOT, HEAD_SPOT,
   createBalls, stepBalls, allStopped, canPlaceCue, findFreeSpot,
-  shotSpeedForPower, ballGroup,
+  shotSpeedForPower, strikeCueBall, ballGroup,
 } from "./game/physics.js";
 import { evaluateShot, FOUL_TEXT, WIN_TEXT } from "./game/rules.js";
 
@@ -19,6 +19,7 @@ const PORT = Number(process.env.PORT || 3000);
 const TICK_MS = 1000 / 60;
 
 const rooms = new Map(); // code -> room
+const EMOTES = new Set(["❤️", "⭐", "😆", "😮", "👏", "🔥", "💯", "🎉", "😭", "💥"]);
 
 const round1 = (n) => Math.round(n * 10) / 10;
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -228,6 +229,7 @@ function resolveShot(room) {
 
   const shooter = playerName(room, shot.slot);
   const parts = [];
+  if (shot.miscue) parts.push(`That miscue hurt ${shooter}! 😵`);
 
   if (decision.assignment) {
     room.groups = [decision.assignment[0], decision.assignment[1]];
@@ -326,11 +328,7 @@ function handleShoot(conn, msg) {
   if (!cue.active) return notice(conn, "Cue ball is off the table.");
 
   const speed = shotSpeedForPower(power);
-  cue.vx = Math.cos(angle) * speed;
-  cue.vy = Math.sin(angle) * speed;
-  cue.spinX = spinX;
-  cue.spinY = spinY;
-  cue.spinApplied = false;
+  const strike = strikeCueBall(cue, angle, speed, spinX, spinY);
 
   room._remainingBefore = [remainingFor(room, 0) ?? 99, remainingFor(room, 1) ?? 99];
   room.shot = {
@@ -343,10 +341,13 @@ function handleShoot(conn, msg) {
     pocketed: [],
     cuePocketed: false,
     railAfterHit: false,
+    miscue: strike.miscue,
   };
   room.phase = "rolling";
-  room.lastResult = `${conn.name} takes the shot…`;
-  sendState(room, [{ type: "shoot", strength: Math.round(power * 100) }]);
+  room.lastResult = strike.miscue ? `${conn.name} miscues it! 😵` : `${conn.name} takes the shot…`;
+  const fx = [{ type: "shoot", strength: Math.round(power * 100) }];
+  if (strike.miscue) fx.push({ type: "miscue" });
+  sendState(room, fx);
 }
 
 function handlePlaceCue(conn, msg) {
@@ -489,6 +490,14 @@ const server = Bun.serve({
         case "restart":
           handleRestart(conn);
           break;
+        case "emote": {
+          const room = conn.room;
+          if (!room) break;
+          const emote = String(msg.emote ?? "");
+          if (!EMOTES.has(emote)) break;
+          broadcast(room, { type: "emote", name: conn.name, slot: conn.slot, role: conn.role, emote });
+          break;
+        }
         case "chat": {
           const room = conn.room;
           if (!room) break;

@@ -53,6 +53,7 @@
         <div id="chip0" class="chip chip-l"></div>
         <div id="chip1" class="chip chip-r"></div>
         <div id="specChip" class="chip spec-chip" hidden></div>
+        <div id="emoteLayer" class="emote-layer" aria-hidden="true"></div>
         <div id="waitingOverlay" class="waiting-overlay" hidden>
           <div class="waiting-card">☆ Waiting for Player 2 — share code <strong id="waitingCode">----</strong></div>
         </div>
@@ -60,7 +61,8 @@
     </div>
 
     <div class="controls">
-      <div id="spinPad" class="spin-pad" title="Spin: click to set · double-click to reset">
+      <div id="spinPad" class="spin-pad" title="Strike point: click to set spin · red ring = strained strike · double-click resets">
+        <div class="danger-ring"></div>
         <div id="spinDot" class="spin-dot"></div>
       </div>
       <button id="aimLeft" class="text-btn small" title="Fine aim left (hold)">◀</button>
@@ -69,7 +71,8 @@
       <button id="shootBtn" class="shoot-btn">Shoot!</button>
     </div>
 
-    <aside id="chatDrawer" class="chat-drawer panel" hidden>
+    <aside id="chatDrawer" class="chat-drawer panel">
+      <div id="emoteRow" class="emote-row"></div>
       <div id="chatLog" class="chat-log"></div>
       <div class="chat-row">
         <input id="chatInput" class="text-input" type="text" maxlength="200" placeholder="Say something nice…" aria-label="Chat message" />

@@ -32,7 +32,7 @@ afterAll(() => {
 function connectClient() {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(URL_WS);
-    const c = { ws, states: [], chats: [], notices: [], welcome: null, aim: null };
+    const c = { ws, states: [], chats: [], notices: [], emotes: [], welcome: null, aim: null };
     ws.onopen = () => resolve(c);
     ws.onerror = reject;
     ws.onmessage = (ev) => {
@@ -42,6 +42,7 @@ function connectClient() {
       else if (m.type === "notice") c.notices.push(m.text);
       else if (m.type === "welcome") c.welcome = m;
       else if (m.type === "aim") c.aim = m;
+      else if (m.type === "emote") c.emotes.push(m);
     };
   });
 }
@@ -116,6 +117,14 @@ describe("multiplayer server", () => {
     send(spec, { type: "chat", text: "gg so far!" });
     await sleep(300);
     expect(host.chats.some((m) => m.text === "gg so far!")).toBe(true);
+
+    // Emotes broadcast to the room; anything off the allowlist is dropped.
+    send(spec, { type: "emote", emote: "🔥" });
+    send(spec, { type: "emote", emote: "🦄" });
+    await sleep(350);
+    expect(host.emotes).toHaveLength(1);
+    expect(host.emotes[0].emote).toBe("🔥");
+    expect(host.emotes[0].name).toBe("Sora");
 
     // Restart re-racks and alternates the break.
     send(guest, { type: "restart" });

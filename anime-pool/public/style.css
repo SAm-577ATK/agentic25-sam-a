@@ -198,6 +198,11 @@ main { position: relative; z-index: 1; padding: 0 10px 10px; }
   background: radial-gradient(circle at 35% 30%, #ffb3cd, var(--pink-dark) 70%);
   border: 1.5px solid var(--ink); transform: translate(-50%,-50%); left: 50%; top: 50%;
 }
+.danger-ring {
+  position: absolute; inset: 14%; border-radius: 50%; pointer-events: none;
+  border: 2px dashed rgba(231, 62, 115, .65);
+}
+.spin-pad.danger { box-shadow: 0 0 0 3px rgba(231, 62, 115, .55); }
 #powerSlider { flex: 1; min-width: 60px; accent-color: var(--pink); height: 24px; cursor: pointer; }
 .shoot-btn {
   font-family: "Baloo 2", cursive; font-weight: 800; font-size: 16px; color: #fff;
@@ -209,13 +214,36 @@ main { position: relative; z-index: 1; padding: 0 10px 10px; }
 .shoot-btn:active:not(:disabled) { transform: translate(2px,2px); box-shadow: 1px 1px 0 var(--ink); }
 .shoot-btn:disabled { opacity: .4; cursor: not-allowed; }
 
-/* ---------- chat drawer ---------- */
+/* ---------- chat: docked on the right side of the screen ---------- */
 .chat-drawer {
-  position: fixed; right: 12px; top: 104px; z-index: 50;
-  width: min(320px, calc(100vw - 24px)); max-height: calc(100dvh - 190px);
-  padding: 12px; display: flex; flex-direction: column; gap: 9px;
+  position: fixed; right: 10px; top: 100px; bottom: 78px; z-index: 40;
+  width: 300px; padding: 12px; display: flex; flex-direction: column; gap: 9px;
 }
-.chat-log { height: 210px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 3px; }
+/* On wide screens the stage leaves room for the docked chat (body.chat-open). */
+@media (min-width: 1024px) {
+  body.chat-open .stage { padding-right: 322px; }
+}
+.chat-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 3px; }
+.emote-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.emote-btn {
+  font-size: 19px; padding: 5px 0; line-height: 1.25; cursor: pointer;
+  background: #fff; border: 2px solid var(--ink); border-radius: 11px;
+  box-shadow: 2px 2px 0 var(--ink);
+}
+.emote-btn:hover { filter: brightness(1.07); transform: translateY(-1px); }
+.emote-btn:active { transform: translate(1px,1px); box-shadow: 1px 1px 0 var(--ink); }
+.emote-layer { position: absolute; inset: 0; z-index: 6; pointer-events: none; overflow: hidden; border-radius: 22px; }
+.emote-float {
+  position: absolute; font-size: 46px; line-height: 1; transform: translate(-50%, -50%);
+  filter: drop-shadow(3px 3px 0 rgba(43,36,64,.35));
+  animation: emote-float 1.9s ease-out forwards;
+}
+@keyframes emote-float {
+  0% { opacity: 0; transform: translate(-50%,-30%) scale(.4) rotate(-6deg); }
+  15% { opacity: 1; transform: translate(-50%,-55%) scale(1.18) rotate(3deg); }
+  30% { transform: translate(-50%,-70%) scale(1) rotate(0deg); }
+  100% { opacity: 0; transform: translate(-50%,-190%) scale(1.05) rotate(-4deg); }
+}
 .chat-msg { font-size: 13.5px; font-weight: 700; line-height: 1.35; word-wrap: break-word; }
 .chat-msg .who { font-family: "Baloo 2"; font-weight: 800; }
 .chat-msg.system { color: #a06bb4; font-style: italic; }
@@ -230,6 +258,14 @@ main { position: relative; z-index: 1; padding: 0 10px 10px; }
   border-radius: 999px; padding: 8px 18px; animation: toast-in .22s ease;
 }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px);} to { opacity: 1; transform: none;} }
+
+/* Small screens: chat becomes a bottom sheet overlay (toggle via 💬). */
+@media (max-width: 1023px) {
+  .chat-drawer {
+    left: 10px; right: 10px; width: auto; top: auto; bottom: 76px;
+    max-height: 44dvh;
+  }
+}
 
 @media (max-width: 640px) {
   .announce { font-size: 13px; padding: 4px 10px; }
