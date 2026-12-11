@@ -10,7 +10,10 @@
 //   d(theta)/dt = omega
 //   d(omega)/dt = -(g / L) * sin(theta) - c * omega
 //
-// These are integrated with the classic 4th-order Runge–Kutta (RK4) method.
+// Fixed-step integration uses the classic 4th-order Runge–Kutta (RK4)
+// method (rk4Step); the simulator itself uses the adaptive Dormand-Prince
+// 5(4) stepper in public/adaptive.js, which adapts dt from a local
+// truncation-error estimate.
 //
 // The same module also integrates an n-link pendulum: n point masses on
 // massless rigid links, hinged in a chain from a fixed pivot. Generalized
@@ -337,18 +340,28 @@ function biasVector(thetas, omegas, p) {
   return bias;
 }
 
-/** Solve A·x = b by Gaussian elimination with partial pivoting. */
-function solveLinearSystem(matrix, vector) {
+function maxAbsEntry(matrix) {
+  let m = 0;
+  for (const row of matrix) {
+    for (const v of row) {
+      const a = Math.abs(v);
+      if (a > m) m = a;
+    }
+  }
+  return m;
+}
+
+/** Gaussian elimination with partial pivoting; returns null if (near-)singular. */
+function gaussEliminate(matrix, vector, tol) {
   const n = vector.length;
+  if (n === 0) return [];
   const A = matrix.map((row, i) => [...row, vector[i]]);
   for (let col = 0; col < n; col++) {
     let pivot = col;
     for (let r = col + 1; r < n; r++) {
       if (Math.abs(A[r][col]) > Math.abs(A[pivot][col])) pivot = r;
     }
-    if (Math.abs(A[pivot][col]) < 1e-14) {
-      throw new Error("singular mass matrix");
-    }
+    if (!(Math.abs(A[pivot][col]) > tol)) return null;
     [A[col], A[pivot]] = [A[pivot], A[col]];
     for (let r = col + 1; r < n; r++) {
       const factor = A[r][col] / A[col][col];
@@ -362,6 +375,31 @@ function solveLinearSystem(matrix, vector) {
     x[i] = s / A[i][i];
   }
   return x;
+}
+
+/**
+ * Solve A·x = b by Gaussian elimination with partial pivoting.
+ * The pivot cutoff is relative to the matrix scale (scale * 1e-12).
+ * Near-singular systems (for example the constraint-reduced systems) are
+ * handled gracefully: the system is re-solved with a tiny ridge on the
+ * diagonal instead of throwing.
+ */
+export function solveLinearSystem(matrix, vector) {
+  const n = vector.length;
+  if (n === 0) return [];
+  const scale = maxAbsEntry(matrix);
+  if (!(scale > 0)) return new Array(n).fill(0);
+  const singularTol = scale * 1e-12;
+  const x = gaussEliminate(matrix, vector, singularTol);
+  if (x) return x;
+  // Near-singular: ridge fallback.
+  const ridge = singularTol;
+  const A = matrix.map((row, i) => {
+    const r = [...row];
+    r[i] += ridge;
+    return r;
+  });
+  return gaussEliminate(A, vector, 0) ?? new Array(n).fill(0);
 }
 
 /**

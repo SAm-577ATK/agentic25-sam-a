@@ -1,39 +1,27 @@
 import {
   DEFAULT_GRAVITY,
-  angleFromOffset,
   hamiltonianState,
   kineticEnergyState,
   lagrangianState,
-  massMatrix,
   massPositions,
+  pendulumDerivatives,
   potentialEnergyState,
-  rk4Step,
-  unwrapNear,
   wrapAngle,
 } from "./physics.js";
+import { createAdvanceController } from "./adaptive.js";
+import { createHand } from "./hand.js";
 
 // --- Configuration -----------------------------------------------------------
 
 const MAX_LENGTH = 2.0; // m — total rod length at the slider's maximum
 const MASS = 1; // kg per bob — ℒ and ℋ are plotted in joules
-// Adaptive RK4 sub-stepping: the step shrinks as links speed up so no link
-// rotates more than MAX_ANGLE_STEP per step. Base rate 960 Hz (chaotic-motion
-// energy drift ~1e-7 J), up to 3840 Hz during violent whips.
-const MAX_DT = 1 / 960; // s
-const MIN_DT = 1 / 3840; // s
-const MAX_ANGLE_STEP = 0.01; // rad per sub-step at the fastest link
-const MAX_SUBSTEPS = 320; // per frame; beyond this, excess time is dropped
+// Integration is the adaptive Dormand–Prince 5(4) stepper in adaptive.js
+// (rtol 1e-9, base step ≤1/960 s, ≤0.01 rad of rotation per step, angles
+// wrapped to (−π, π] after every accepted step, frame time never dropped).
+// The hand is the bounded spring-damper in hand.js (wn ≈ 38 rad/s,
+// near-critically damped, acceleration clamped), never a hard pin.
 const MAX_FRAME_DT = 0.05; // s — clamp long frames (tab switch) to avoid a spiral of death
 const GRAB_SLACK = 18; // px of extra tolerance around a bob when grabbing
-// The hand is a bounded spring-damper (see handTorque), never a hard pin:
-// a stiff (~38 rad/s), near-critically-damped grip so the bob tracks the
-// pointer closely, with the acceleration it can apply clamped for stability.
-// (38 rad/s at a ≥960 Hz RK4 sub-step is far inside the stability region;
-// clamp bounds the energy a hand can inject per unit time.)
-const HAND_WN = 38; // rad/s — grip stiffness frequency
-const HAND_ZETA = 1.15; // grip damping ratio (~1 = critical, slightly over)
-const HAND_MAX_ALPHA = 320; // rad/s² — max acceleration the hand can apply
-const MAX_DRAG_OMEGA = 25; // rad/s — clamp on the analytic hand-velocity feedforward
 const CHART_WINDOW = 20; // s of ℒ/ℋ history shown in the plots view
 const CHART_BUFFER = 25; // s of history kept in memory
 
@@ -123,8 +111,7 @@ function makeInitialState(n) {
 
 let state = makeInitialState(nLinks);
 let running = true;
-let simTime = 0;
-let accumulator = 0;
+// simTime lives in the adaptive controller (controller.getSimTime()).
 
 let cssWidth = 0;
 let cssHeight = 0;
@@ -229,7 +216,7 @@ function updateReadouts() {
   const e = energiesForCurrentState();
   thetaValue.textContent = `${((wrapAngle(state.thetas[0]) * 180) / Math.PI).toFixed(1)}°`;
   omegaValue.textContent = `${state.omegas[0].toFixed(2)} rad/s`;
-  simTimeValue.textContent = `${simTime.toFixed(1)} s`;
+  simTimeValue.textContent = `${controller.getSimTime().toFixed(1)} s`;
   kineticValue.textContent = fmtJ(e.kinetic);
   potentialValue.textContent = fmtJ(e.potential);
   lagrangianValue.textContent = fmtJ(e.lagrangian);
@@ -240,16 +227,24 @@ function updateReadouts() {
 
 // --- Dragging (compliant hand) -------------------------------------------------
 // Grabbing mass k applies a bounded spring-damper torque to that link pulling
-// it toward the pointer (see handTorque), like a real hand gripping loosely.
+// it toward the pointer (hand.js), like a real hand gripping loosely.
 // There is deliberately NO hard kinematic pin and NO per-sub-step projection:
 // pinning a link to a moving pointer with estimated accelerations forms a
 // feedback loop through the upstream joints (their motion changes the desired
 // angle, which changes the estimated hand acceleration, which whips the
 // upstream links harder) and pumps energy in until the chain explodes into
 // violent chaos. A clamped spring torque cannot do that: it is continuous,
-// bounded, and the whole system remains an ordinary ODE that RK4 integrates
-// stably. Every other link still simulates fully through the coupling, and on
-// release the torque just stops — velocities are whatever the physics reached.
+// bounded, and the whole system remains an ordinary ODE that the adaptive
+// DP5(4) stepper integrates stably. Every other link still simulates fully
+// through the coupling, and on release the torque just stops — velocities
+// are whatever the physics reached.
+//
+// Crucially, the hand torque is evaluated inside the derivative function at
+// each RK stage state (and at the stage time, with the pointer position
+// linearly interpolated between pointer events). Freezing the torque at the
+// step-start state/time — the previous implementation — turns the forcing
+// into a lagged sample-and-hold input; in scripted-drag benchmarks that cost
+// ~two orders of magnitude of trajectory accuracy through the chaotic whip.
 
 let dragging = false;
 let dragIndex = -1;
@@ -257,8 +252,8 @@ let dragPointerId = null;
 let dragPointer = { x: 0, y: 0 };
 let dragPointerVel = { x: 0, y: 0 }; // smoothed pointer velocity, px/s (feedforward)
 let lastPointerTime = 0; // event.timeStamp of the last drag pointermove
-
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const hand = createHand();
+const pointerSamples = []; // { t, x, y } recent drag samples (event.timeStamp clock, ms)
 
 function pointerPosition(event) {
   const rect = canvas.getBoundingClientRect();
@@ -293,17 +288,55 @@ function setHeldUI(held) {
  * from the physics state: sum of l_i·ω_i·(cos θ_i, −sin θ_i) over upstream
  * links, converted to pixels. Used for analytic hand-velocity feedforward.
  */
-function prevJointVelocityPx() {
+function prevJointVelocityPx(s) {
   if (dragIndex <= 0) return { x: 0, y: 0 };
   const scale = pixelsPerMeter();
   const p = linkParams();
   let vx = 0;
   let vy = 0;
   for (let i = 0; i < dragIndex; i++) {
-    vx += p.lengths[i] * state.omegas[i] * Math.cos(state.thetas[i]);
-    vy -= p.lengths[i] * state.omegas[i] * Math.sin(state.thetas[i]);
+    vx += p.lengths[i] * s.omegas[i] * Math.cos(s.thetas[i]);
+    vy -= p.lengths[i] * s.omegas[i] * Math.sin(s.thetas[i]);
   }
   return { x: vx * scale, y: vy * scale };
+}
+
+/**
+ * Pointer position at wall-clock time `wallT` (ms, event.timeStamp clock):
+ * linear interpolation between bracketing drag samples, short linear
+ * extrapolation past the newest sample (≤25 ms), hold before the first.
+ */
+function pointerAtWall(wallT) {
+  const S = pointerSamples;
+  if (S.length === 0) return dragPointer;
+  if (wallT <= S[0].t) return S[0];
+  const last = S[S.length - 1];
+  if (wallT >= last.t) {
+    if (S.length < 2) return last;
+    const prev = S[S.length - 2];
+    const span = Math.max(1, last.t - prev.t);
+    const extra = Math.min(wallT - last.t, 25);
+    return {
+      x: last.x + ((last.x - prev.x) / span) * extra,
+      y: last.y + ((last.y - prev.y) / span) * extra,
+    };
+  }
+  for (let i = 1; i < S.length; i++) {
+    if (wallT <= S[i].t) {
+      const a = S[i - 1];
+      const b = S[i];
+      const f = (wallT - a.t) / Math.max(1e-9, b.t - a.t);
+      return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+    }
+  }
+  return last;
+}
+
+function pushPointerSample(point, timeStamp) {
+  pointerSamples.push({ t: timeStamp, x: point.x, y: point.y });
+  while (pointerSamples.length > 2 && pointerSamples[0].t < timeStamp - 500) {
+    pointerSamples.shift();
+  }
 }
 
 function endDragState() {
@@ -313,6 +346,8 @@ function endDragState() {
   dragIndex = -1;
   dragPointerId = null;
   dragPointerVel = { x: 0, y: 0 };
+  hand.end();
+  pointerSamples.length = 0;
   canvas.style.cursor = "default";
   setHeldUI(false);
   updateStatus();
@@ -338,6 +373,9 @@ canvas.addEventListener("pointerdown", (event) => {
   dragPointer = point;
   dragPointerVel = { x: 0, y: 0 };
   lastPointerTime = event.timeStamp;
+  hand.begin(idx, point);
+  pointerSamples.length = 0;
+  pushPointerSample(point, event.timeStamp);
   canvas.style.cursor = "grabbing";
   setHeldUI(true);
   updateStatus();
@@ -360,7 +398,9 @@ canvas.addEventListener("pointermove", (event) => {
       }
     }
     lastPointerTime = event.timeStamp;
-    dragPointer = point; // consumed by the hand torque each sub-step
+    dragPointer = point;
+    hand.setPointer(point);
+    pushPointerSample(point, event.timeStamp);
   } else if (!dragging && event.pointerType === "mouse") {
     canvas.style.cursor = hitMass(point) >= 0 ? "grab" : "default";
   }
@@ -374,83 +414,72 @@ function endDrag(event) {
 canvas.addEventListener("pointerup", endDrag);
 canvas.addEventListener("pointercancel", endDrag);
 
+// --- Adaptive integration ------------------------------------------------------
+// `epochMs` maps controller sim-time to the pointer-event wall clock:
+// wallTime(t) = epochMs + t·1000. It is re-anchored before every advance()
+// so stage times land on the wall-clock interval the pointer samples cover
+// (this also absorbs pauses, during which sim-time freezes but the wall
+// clock keeps running).
+let epochMs = 0;
+
 /**
- * Generalized torques for the hand: a spring-damper on the dragged link
- * pulling its angle toward the pointer direction (recomputed against the
- * moving previous joint each sub-step), scaled by the link's mass-matrix
- * diagonal so the applied angular acceleration is the clamped quantity.
- * Returns null when not dragging (free simulation).
+ * Right-hand side of the ODE at (stage state, stage sim-time): free n-link
+ * dynamics plus, while dragging, the spring-hand torque computed from the
+ * stage state (previous joint and its velocity follow the stage thetas /
+ * omegas) and the pointer interpolated to the stage time. Evaluating the
+ * hand inside the derivative — rather than freezing it per step — is what
+ * makes the forced system a consistent ODE for the adaptive stepper.
  */
-function handTorque() {
-  if (!dragging || dragIndex < 0) return null;
-  const pivot = pivotPoint();
-  const joints = massPixelPositions();
-  const prevJoint = dragIndex === 0 ? pivot : joints[dragIndex - 1];
-  const dx = dragPointer.x - prevJoint.x;
-  const dy = dragPointer.y - prevJoint.y;
-  const dist2 = dx * dx + dy * dy;
-  if (dist2 < 36) return null; // pointer on the previous joint: no grip direction
-
-  const desired = unwrapNear(angleFromOffset(dx, dy), state.thetas[dragIndex]);
-  const err = desired - state.thetas[dragIndex];
-
-  // Analytic desired angular velocity for feedforward: the rate of change of
-  // atan2(dx, dy) given the pointer's velocity relative to the (moving)
-  // previous joint:  ω_des = (dy·vₓ − dx·v_y) / (dx² + dy²).
-  // This is instant and includes upstream joint motion, unlike a windowed
-  // slope estimate — it is what keeps the bob glued to the pointer while the
-  // rest of the chain swings underneath it.
-  const jointVel = prevJointVelocityPx();
-  const relVx = dragPointerVel.x - jointVel.x;
-  const relVy = dragPointerVel.y - jointVel.y;
-  const desiredOmega = clamp((dy * relVx - dx * relVy) / dist2, -MAX_DRAG_OMEGA, MAX_DRAG_OMEGA);
-
-  // PD control toward the desired angle: +stiffness on (desired − θ),
-  // −damping on (ω − ω_desired). (Sign matters: inverted, the hand pushes
-  // the bob away from the pointer.)
-  const torques = Array(nLinks).fill(0);
-  const alphaHand = clamp(
-    HAND_WN ** 2 * err - 2 * HAND_ZETA * HAND_WN * (state.omegas[dragIndex] - desiredOmega),
-    -HAND_MAX_ALPHA,
-    HAND_MAX_ALPHA,
-  );
-  const M = massMatrix(state.thetas, linkParams());
-  torques[dragIndex] = M[dragIndex][dragIndex] * alphaHand;
-  return torques;
+function simDerivatives(s, t) {
+  const p = linkParams();
+  let torques = null;
+  if (hand.isDragging()) {
+    const pivot = pivotPoint();
+    const scale = pixelsPerMeter();
+    const joints = massPositions(s, p);
+    const idx = hand.dragIndex();
+    const prevJoint =
+      idx === 0
+        ? pivot
+        : { x: pivot.x + joints[idx - 1].x * scale, y: pivot.y + joints[idx - 1].y * scale };
+    torques = hand.torque({
+      state: s,
+      params: p,
+      prevJoint,
+      pointer: pointerAtWall(epochMs + t * 1000),
+      pointerVel: dragPointerVel,
+      prevJointVel: prevJointVelocityPx(s),
+    });
+  }
+  return pendulumDerivatives(s, p, null, torques);
 }
 
-function stepOnce(dt) {
-  state = rk4Step(state, dt, linkParams(), null, handTorque());
-}
+const controller = createAdvanceController({ deriv: simDerivatives, state });
+state = controller.getState();
 
 /**
- * Advance the simulation by frameDt with adaptive RK4 sub-steps: the step
- * shrinks (down to MIN_DT) whenever any link is moving fast, so energy stays
- * accurate even through violent chaotic whips. Excess time beyond
- * MAX_SUBSTEPS in one frame is dropped rather than spiralling. A non-finite
- * state (should be impossible with bounded torques) resets the swing instead
- * of killing the animation loop.
+ * Advance the simulation by frameDt with the adaptive DP5(4) controller.
+ * The controller consumes the frame time exactly (no dropped time, no
+ * MAX_SUBSTEPS cap), so sim-time, the chart timeline and the wall clock
+ * stay in lock-step. frameDt itself is clamped by the caller. A non-finite
+ * state (should be impossible with bounded torques) resets the swing
+ * instead of killing the animation loop.
  */
 function advanceSimulation(frameDt) {
-  accumulator += frameDt;
-  let iterations = 0;
+  epochMs = performance.now() - controller.getSimTime() * 1000;
   try {
-    while (accumulator > 1e-12 && iterations < MAX_SUBSTEPS) {
-      const maxOmega = Math.max(1, ...state.omegas.map((v) => Math.abs(v)));
-      const bound = clamp(MAX_ANGLE_STEP / maxOmega, MIN_DT, MAX_DT);
-      const dt = Math.min(accumulator, bound);
-      stepOnce(dt);
-      simTime += dt;
-      accumulator -= dt;
-      iterations++;
-    }
+    controller.advance(frameDt);
+    state = controller.getState();
   } catch {
-    iterations = MAX_SUBSTEPS; // fall through to the failsafe below
+    state = makeInitialState(nLinks);
+    controller.reset(state);
+    state = controller.getState();
+    trail.length = 0;
   }
-  if (iterations >= MAX_SUBSTEPS) accumulator = 0;
   if (!state.thetas.every(Number.isFinite) || !state.omegas.every(Number.isFinite)) {
     state = makeInitialState(nLinks);
-    accumulator = 0;
+    controller.reset(state);
+    state = controller.getState();
     trail.length = 0;
   }
 }
@@ -473,8 +502,8 @@ function rebuildForN(newN) {
     omegas: Array.from({ length: newN }, (_, i) => old.omegas[i] ?? lastOmega),
   };
   nLinks = newN;
-  simTime = 0;
-  accumulator = 0;
+  controller.reset(state);
+  state = controller.getState();
   timeline = 0;
   samples.length = 0;
   trail.length = 0;
@@ -507,8 +536,8 @@ pauseBtn.addEventListener("click", () => {
 resetBtn.addEventListener("click", () => {
   if (dragging) endDragState();
   state = makeInitialState(nLinks);
-  simTime = 0;
-  accumulator = 0;
+  controller.reset(state);
+  state = controller.getState();
   timeline = 0;
   samples.length = 0;
   trail.length = 0;

@@ -2,17 +2,22 @@
 
 A browser-based pendulum simulator built with Bun, in a full-window layout
 with two views: the simulation itself, and a live energy-plots view. Motion is
-integrated with classic fourth-order Runge–Kutta (RK4) using adaptive
-sub-stepping (960 Hz base rate, shrinking the step to at most 0.01 rad of
-rotation per step — down to 3840 Hz — whenever links move fast, so energy
-stays accurate through violent chaotic whips).
+integrated with the adaptive Dormand–Prince 5(4) pair (DP5(4), `public/adaptive.js`):
+the step adapts from an embedded error estimate (rtol 1e-9, atol 1e-11), is
+capped at 1/960 s and at 0.01 rad of rotation per step, and can shrink to
+1/15360 s during violent chaotic whips. Frame time is consumed exactly —
+nothing is ever dropped — and accepted angles are wrapped to (−π, π] so
+trig accuracy and error scaling stay bounded no matter how often a link
+loops over the top. Measured against a tight-tolerance reference this holds
+ℋ to ~1e-10 relative over 60 s of chaotic n = 3 motion (the previous
+angle-capped fixed-step RK4 drifted ~50× more at the same base rate).
 
 It simulates an **n-link pendulum** (1–6 point masses on massless rigid
 links, hinged in a chain from a fixed pivot — the classic chaotic multi-link
 system). The equations come from the Lagrangian
 `ℒ = Σ ½mᵢvᵢ² − Σ mᵢghᵢ` and are integrated in matrix form
 `M(θ)·θ̈ + bias(θ,ω) + damping·M·ω = 0`, solved by Gaussian elimination at
-every RK4 stage. For n = 1 this reduces exactly to the familiar
+every integrator stage. For n = 1 this reduces exactly to the familiar
 `θ″ = −(g/L)·sin θ − c·ω`.
 
 ## Views
@@ -44,6 +49,15 @@ in the background whichever view you're on.
   rest of the chain carries on from wherever the interaction left it.
   Holding a middle mass still while the upstream links swing is a great way
   to feel the coupling.
+- The hand torque is evaluated **inside the integrator's derivative
+  function, at every RK stage state and stage time**, with the pointer
+  position linearly interpolated between pointer events
+  (`public/hand.js`, `simDerivatives` in `public/app.js`). This matters:
+  freezing the torque (or the pointer) at step-start values turns the
+  forcing into a lagged sample-and-hold input, which scripted-drag
+  benchmarks showed costs ~two orders of magnitude of trajectory accuracy
+  through a chaotic whip — at identical tracking quality (mean tracking
+  error ≈ 0.016 rad either way).
 - Beyond n ≈ 2 the motion is chaotic: tiny changes amplify exponentially,
   which is why dragging and releasing is so unpredictable (and fun) at n = 3+.
 
@@ -59,8 +73,8 @@ V = Σ mᵢ·g·hᵢ         (potential, hᵢ = height above the all-down state)
 ℋ = T + V             (Hamiltonian = total energy)
 ```
 
-- **Undamped and untouched, ℋ is a flat line** (RK4 conserves it to <10⁻⁵
-  relative over chaotic 8 s runs) while ℒ swings around.
+- **Undamped and untouched, ℋ is a flat line** (DP5(4) conserves it to
+  ~10⁻¹⁰ relative over 60 s chaotic runs) while ℒ swings around.
 - **Drag a mass, change n/L/g, or add damping** and watch ℋ move: dragging
   does work through the spring-hand torque, damping drains energy.
 - The chart timeline advances while the pendulum runs or is being dragged and
@@ -89,7 +103,8 @@ bun run start
 bun test
 ```
 
-The suite covers `public/physics.js` directly:
+The suite covers `public/physics.js`, `public/adaptive.js` and
+`public/hand.js` directly:
 
 - Single-link behaviour unchanged: derivative signs, RK4 purity, energy
   conservation, measured period vs `2π√(L/g)`.
@@ -102,18 +117,34 @@ The suite covers `public/physics.js` directly:
   constraint API still solves the remaining links coupled.
 - ℒ/ℋ identities (ℋ−ℒ = 2V, ℋ+ℒ = 2T), forward kinematics, and the
   angle/offset helpers the dragging relies on.
+- Adaptive stepper: one DP5(4) step matches a fine RK4 reference, the
+  derivative sees each stage's own time, frame time is consumed exactly
+  (even when steps are rejected or links whip at high g), angles stay
+  wrapped during zero-g looping, and ℋ drift is <10⁻⁸ relative over 10 s
+  of chaotic n = 3 motion.
+- Spring hand: torque sign/clamp, stage-state sensitivity, held-still
+  settling to <0.02 rad, and a scripted circular drag whose trajectory
+  with 60 Hz-interpolated pointer samples stays ≫5× closer to a
+  continuous-input reference than the old sample-and-hold forcing.
 
 ## Project structure
 
 - `server.js` — small Bun static file server
 - `public/index.html` — UI layout (tabbed Pendulum / energies views)
 - `public/styles.css` — styles
-- `public/app.js` — canvas rendering, adaptive-step loop, sliders, spring-hand
-  dragging of any mass, ℒ/ℋ recording and chart drawing
-- `public/physics.js` — pure pendulum maths: RK4, single- and n-link
-  equations (mass matrix + Gaussian solve), constrained-link support,
-  energies/Lagrangian/Hamiltonian, geometry helpers
-- `test/physics.test.js` — `bun test` suite for `physics.js`
+- `public/app.js` — canvas rendering, pointer handling (with the sample
+  buffer the integrator interpolates), sliders, `simDerivatives` wiring
+  physics + hand into the adaptive controller, ℒ/ℋ recording and charts
+- `public/adaptive.js` — adaptive Dormand–Prince 5(4) stepper: time-aware
+  stage derivatives, error-controlled steps with angle/step caps, exact
+  frame-time consumption, per-step angle wrapping
+- `public/hand.js` — the bounded spring-damper drag law (pure, headless-testable)
+- `public/physics.js` — pure pendulum maths: RK4 (kept as the fixed-step
+  reference stepper), single- and n-link equations (mass matrix + Gaussian
+  solve), constrained-link support, energies/Lagrangian/Hamiltonian,
+  geometry helpers
+- `test/physics.test.js`, `test/adaptive.test.js`, `test/hand.test.js` —
+  `bun test` suites
 
 ## Notes
 
